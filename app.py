@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, redirect, session
 from DBcm import UseDatabase
 from werkzeug.security import generate_password_hash, check_password_hash
 import re
+import json
 from run import run_tests
 import os
 from flask_wtf.csrf import CSRFProtect
@@ -364,15 +365,24 @@ def class_grades(class_id):
     students = get_students(class_id)
  
     with UseDatabase(db_config) as cursor:
-        cursor.execute("SELECT id, title FROM problems ORDER BY id")
+        cursor.execute("SELECT id, name FROM problem_packs ORDER BY position, id")
+        packs = rows_as_dicts(cursor)
+
+        cursor.execute(
+            """
+            SELECT problems.id, problems.pack_id,
+                   (SELECT COUNT(*) FROM test_cases
+                    WHERE test_cases.problem_id = problems.id) AS total_tests
+            FROM problems
+            """
+        )
         problems = rows_as_dicts(cursor)
- 
+
         # Each student's best score on each problem
         cursor.execute(
             """
             SELECT submissions.user_id, submissions.problem_id,
-                   MAX(submissions.passed_tests) AS best,
-                   MAX(submissions.passed_tests + submissions.failed_tests) AS total
+                   MAX(submissions.passed_tests) AS best
             FROM submissions
             JOIN class_members ON class_members.student_id = submissions.user_id
             WHERE class_members.class_id = %s
@@ -380,33 +390,76 @@ def class_grades(class_id):
             """,
             (class_id,)
         )
-        grades = {}
-        for row in rows_as_dicts(cursor):
-            grades.setdefault(row["user_id"], {})[row["problem_id"]] = row
- 
+        best = {(row["user_id"], row["problem_id"]): row["best"] for row in rows_as_dicts(cursor)}
+
+    # Each pack's mark for each student: their best scores added up, out of all the pack's tests
+    for pack in packs:
+        pack["total_tests"] = sum(p["total_tests"] for p in problems if p["pack_id"] == pack["id"])
+
+    grades = {}
+    for student in students:
+        for pack in packs:
+            grades[(student["id"], pack["id"])] = sum(
+                best.get((student["id"], p["id"]), 0) for p in problems if p["pack_id"] == pack["id"]
+            )
+
     return render_template(
         "class_grades.html",
         class_info=class_info,
         is_teacher=is_teacher,
         tab="grades",
         students=students,
-        problems=problems,
+        packs=packs,
         grades=grades
     )
 
-# Problems 
+# Problems
+def percent(passed, total):
+    # 12 out of 20 -> 60
+    return round(passed / total * 100) if total else 0
+
+
+app.jinja_env.globals["percent"] = percent
+
+# Show values the way Python writes them: True, 'hello', [1, 2]
+app.jinja_env.filters["py"] = repr
+
+
+def get_test_cases(problem_id):
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            "SELECT args, expected, is_hidden FROM test_cases WHERE problem_id = %s ORDER BY id",
+            (problem_id,)
+        )
+        return [
+            {"args": json.loads(args), "expected": json.loads(expected), "is_hidden": bool(is_hidden)}
+            for args, expected, is_hidden in cursor.fetchall()
+        ]
+
+
+def get_params(problem, count):
+    # "def is_palindrome(text):" -> ["text"]. Falls back to arg1, arg2... if it can't tell.
+    match = re.match(r"\s*def\s+\w+\s*\((.*?)\)", problem["starter_code"] or "")
+    names = [name.strip() for name in match.group(1).split(",") if name.strip()] if match else []
+    return names if len(names) == count else [f"arg{i}" for i in range(1, count + 1)]
+
+
 @app.get("/problems")
 def problems():
     if "user_id" not in session:
         return redirect("/login")
- 
+
     with UseDatabase(db_config) as cursor:
+        cursor.execute("SELECT id, name, description FROM problem_packs ORDER BY position, id")
+        packs = rows_as_dicts(cursor)
+
         cursor.execute(
             """
             SELECT
                 problems.*,
                 COALESCE(MAX(submissions.passed_tests), 0) AS best_score,
-                COALESCE(MAX(submissions.passed_tests + submissions.failed_tests), 0) AS total_tests
+                (SELECT COUNT(*) FROM test_cases
+                 WHERE test_cases.problem_id = problems.id) AS total_tests
             FROM problems
             LEFT JOIN submissions
                 ON problems.id = submissions.problem_id
@@ -416,69 +469,70 @@ def problems():
             """,
             (session["user_id"],)
         )
- 
         problems = rows_as_dicts(cursor)
- 
-    return render_template("problems.html", problems=problems)
- 
+
+    # Put each problem in its pack, and add up the pack's score
+    for pack in packs:
+        pack["problems"] = [p for p in problems if p["pack_id"] == pack["id"]]
+        pack["best_score"] = sum(p["best_score"] for p in pack["problems"])
+        pack["total_tests"] = sum(p["total_tests"] for p in pack["problems"])
+
+    return render_template("problems.html", packs=packs)
+
+
 @app.get("/problem/<int:problem_id>")
 def problem(problem_id):
     if "user_id" not in session:
         return redirect("/login")
- 
+
     with UseDatabase(db_config) as cursor:
         cursor.execute(
             "SELECT * FROM problems WHERE id = %s",
             (problem_id,)
         )
         rows = rows_as_dicts(cursor)
- 
+
     if not rows:
         return "Problem not found", 404
- 
+
     problem = rows[0]
- 
-    if problem_id == 1:
-        starter_code = "def add(a, b):\n    pass"
-    elif problem_id == 2:
-        starter_code = "def multiply(a, b):\n    pass"
-    elif problem_id == 3:
-        starter_code = "def largest(a, b):\n    pass"
-    else:
-        starter_code = ""
- 
+    examples = [test for test in get_test_cases(problem_id) if not test["is_hidden"]]
+
     return render_template(
         "problem.html",
         problem=problem,
-        starter_code=starter_code
+        examples=examples,
+        params=get_params(problem, len(examples[0]["args"]) if examples else 0),
+        starter_code=problem["starter_code"] or ""
     )
- 
+
+
 # Submit Solution
 @app.post("/submit/<int:problem_id>")
 def submit(problem_id):
     if "user_id" not in session:
         return redirect("/login")
- 
+
     source_code = request.form.get("source_code", "").strip()
- 
-    if len(source_code) > 300:
+
+    if len(source_code) > 2000:
         return "Code is too long.", 400
- 
+
     if not source_code:
         return "Please enter some code.", 400
- 
+
     with UseDatabase(db_config) as cursor:
         cursor.execute(
             "SELECT * FROM problems WHERE id = %s",
             (problem_id,)
         )
         rows = rows_as_dicts(cursor)
- 
+
     if not rows:
         return "Problem not found", 404
- 
+
     problem = rows[0]
- 
+
     with UseDatabase(db_config) as cursor:
         cursor.execute(
             """
@@ -490,38 +544,41 @@ def submit(problem_id):
             """,
             (session["user_id"],)
         )
- 
+
         recent_submission = cursor.fetchone()
- 
+
     if recent_submission:
         return "Please wait 5 seconds before submitting again.", 429
- 
-    passed, failed, status = run_tests(problem_id, source_code)
- 
+
+    test_cases = get_test_cases(problem_id)
+    passed, failed, status, results, error = run_tests(source_code, problem["function_name"], test_cases)
+    total = passed + failed
+    score = f"{passed}/{total} tests passed ({percent(passed, total)}%)."
+
     if status == "Time Limit Exceeded":
         result_status = "Time Limit Exceeded"
-        message = "Time Limit Exceeded."
- 
+        message = "Time Limit Exceeded. Your code took too long to run."
+
     elif status == "Runtime Error":
         result_status = "Runtime Error"
-        message = "Runtime Error. Your code crashed while running."
- 
+        message = f"Runtime Error. {error}" if error else "Runtime Error. Your code crashed before the tests could run."
+
     elif status != "Completed":
         result_status = "Error"
-        message = "Could not run the tests. Check your code syntax."
- 
-    elif passed + failed == 0:
-        result_status = "No Tests"
-        message = "No tests were run."
- 
+        message = "Could not run the tests. Please try again."
+
     elif failed == 0:
         result_status = "Accepted"
-        message = f"Accepted! {passed}/{passed + failed} tests passed."
- 
+        message = "Accepted! " + score
+
+    elif any(result["error"] for result in results):
+        result_status = "Runtime Error"
+        message = "Runtime Error. " + score
+
     else:
         result_status = "Wrong Answer"
-        message = f"Wrong Answer. {passed}/{passed + failed} tests passed."
- 
+        message = "Wrong Answer. " + score
+
     with UseDatabase(db_config) as cursor:
         cursor.execute(
             """
@@ -538,14 +595,42 @@ def submit(problem_id):
                 failed
             )
         )
- 
+
+    # One line per test for the page. Hidden tests only say passed or failed.
+    test_results = [
+        {
+            "number": number,
+            "hidden": test["is_hidden"],
+            "args": test["args"],
+            "expected": test["expected"],
+            "passed": result["passed"],
+            "got": result["got"],
+            "error": result["error"],
+            "printed": "" if test["is_hidden"] else result["printed"],
+        }
+        for number, (test, result) in enumerate(zip(test_cases, results), start=1)
+    ]
+
+    # Open the first failed case, like LeetCode
+    failed_cases = [test["number"] for test in test_results if not test["passed"]]
+
     return render_template(
         "problem.html",
         problem=problem,
         message=message,
+        result_status=result_status,
+        passed=passed,
+        total=total,
+        error=error,
+        test_results=test_results,
+        selected_case=failed_cases[0] if failed_cases else 1,
+        params=get_params(problem, len(test_cases[0]["args"]) if test_cases else 0),
+        submitted=True,
+        examples=[test for test in test_cases if not test["is_hidden"]],
         starter_code=source_code
     )
- 
+
+
 # Logout
 @app.post("/logout")
 def logout():

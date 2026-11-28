@@ -29,35 +29,112 @@
         </div>
     </nav>
 
-    <main>
-        <a href="{{ url_for('problems') }}">← Back to Problems</a>
+    <main class="workspace">
+        <!-- Left: the problem -->
+        <section class="panel problem-pane">
+            <a href="{{ url_for('problems') }}">&larr; Back to Problems</a>
 
-        <div class="panel">
             <h1>{{ problem.title }}</h1>
             <p>Difficulty: {{ problem.difficulty }}</p>
 
             <h2>Description</h2>
             <p>{{ problem.description }}</p>
 
-            {% if message %}
-                <p>{{ message }}</p>
+            {% if examples %}
+                <h2>Examples</h2>
+                {% for test in examples %}
+                    <div class="example">
+                        <code>{{ problem.function_name }}({{ test.args | map("py") | join(", ") }})</code>
+                        returns <code>{{ test.expected | py }}</code>
+                    </div>
+                {% endfor %}
             {% endif %}
+        </section>
 
-            <h2>Submit Your Solution</h2>
-
-            <form action="{{ url_for('submit', problem_id=problem.id) }}" method="POST">
+        <!-- Right: the editor on top, the results underneath -->
+        <section class="code-pane">
+            <form action="{{ url_for('submit', problem_id=problem.id) }}" method="POST" class="panel editor-pane">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="pane-header">
+                    <span>Code</span>
+                    <button type="submit" class="submit-button">Submit</button>
+                </div>
                 <div id="python-editor"></div>
-                <textarea
-                    name="source_code"
-                    id="source-code"
-                    hidden
-                    required
-                >{{ starter_code }}</textarea>
-
-                <button type="submit">Submit Solution</button>
+                <textarea name="source_code" id="source-code" hidden required>{{ starter_code }}</textarea>
             </form>
-        </div>
+
+            <div class="panel result-pane">
+                <div class="pane-header">
+                    <span>{{ "Test Result" if submitted else "Testcase" }}</span>
+                </div>
+
+                {% if submitted %}
+                    <div class="result-summary">
+                        <span class="result-status {{ 'status-pass' if result_status == 'Accepted' else 'status-fail' }}">{{ result_status }}</span>
+                        <span>{{ passed }}/{{ total }} tests passed ({{ percent(passed, total) }}%)</span>
+                    </div>
+                {% endif %}
+
+                {% if submitted and not test_results %}
+                    <!-- The code couldn't run at all (syntax error, missing function, time limit) -->
+                    <pre class="error-box">{{ error or message }}</pre>
+
+                {% elif submitted %}
+                    <div class="case-tabs">
+                        {% for test in test_results %}
+                            <button type="button" class="case-tab {{ 'active' if test.number == selected_case }}" data-case="{{ test.number }}">
+                                <span class="case-dot {{ 'dot-pass' if test.passed else 'dot-fail' }}"></span>
+                                Case {{ test.number }}
+                            </button>
+                        {% endfor %}
+                    </div>
+
+                    {% for test in test_results %}
+                        <div class="case-pane {{ 'active' if test.number == selected_case }}" data-case="{{ test.number }}">
+                            {% if test.hidden %}
+                                <p>This test is hidden.</p>
+                            {% else %}
+                                <div class="case-label">Input</div>
+                                {% for arg in test.args %}
+                                    <div class="case-box"><span class="case-name">{{ params[loop.index0] }} =</span> {{ arg | py }}</div>
+                                {% endfor %}
+
+                                <div class="case-label">Output</div>
+                                <div class="case-box {{ 'status-fail' if not test.passed }}">{{ test.error if test.error else (test.got | py) }}</div>
+
+                                <div class="case-label">Expected</div>
+                                <div class="case-box">{{ test.expected | py }}</div>
+
+                                {% if test.printed %}
+                                    <div class="case-label">Stdout</div>
+                                    <pre class="case-box">{{ test.printed }}</pre>
+                                {% endif %}
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+
+                {% else %}
+                    <!-- Before submitting: the example cases, like LeetCode's Testcase tab -->
+                    <div class="case-tabs">
+                        {% for test in examples %}
+                            <button type="button" class="case-tab {{ 'active' if loop.first }}" data-case="{{ loop.index }}">Case {{ loop.index }}</button>
+                        {% endfor %}
+                    </div>
+
+                    {% for test in examples %}
+                        <div class="case-pane {{ 'active' if loop.first }}" data-case="{{ loop.index }}">
+                            <div class="case-label">Input</div>
+                            {% for arg in test.args %}
+                                <div class="case-box"><span class="case-name">{{ params[loop.index0] }} =</span> {{ arg | py }}</div>
+                            {% endfor %}
+                            <div class="case-label">Expected</div>
+                            <div class="case-box">{{ test.expected | py }}</div>
+                        </div>
+                    {% endfor %}
+                    <p class="result-hint">Submit your code to run it against all {{ examples|length }} examples and the hidden tests.</p>
+                {% endif %}
+            </div>
+        </section>
     </main>
     
     <script>
@@ -79,6 +156,16 @@
             setTheme(currentTheme === "dark" ? "light" : "dark");
         });
     </script>
+
+<script>
+    document.querySelectorAll(".case-tab").forEach(function (tab) {
+        tab.addEventListener("click", function () {
+            document.querySelectorAll(".case-tab, .case-pane").forEach(function (element) {
+                element.classList.toggle("active", element.dataset.case === tab.dataset.case);
+            });
+        });
+    });
+</script>
 
 <script type="module">
     import { basicSetup } from "https://esm.sh/codemirror";

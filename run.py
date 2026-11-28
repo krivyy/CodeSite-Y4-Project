@@ -1,44 +1,63 @@
+import json
+import math
 import os
-from pathlib import Path
 import requests
 
 
-def run_tests(problem_id, source_code):
+def run_tests(source_code, function_name, test_cases):
+    # test_cases come from the database: [{"args": [3, 5], "expected": 8}, ...]
+    # Returns passed, failed, status, a result for each test, and an error message
+    # if the code couldn't run at all.
 
-    test_files = {
-        1: "testadd.py",
-        2: "testmultiply.py",
-        3: "testlargest.py"
-    }
+    total = len(test_cases)
 
-    if problem_id not in test_files:
-        return 0, 0, "Error"
+    if not test_cases or not function_name.isidentifier():
+        return 0, total, "Error", [], None
 
-    test_path = Path(__file__).parent / "problems" / test_files[problem_id]
-    test_code = test_path.read_text(encoding="utf-8")
+    # Only the inputs go into the program. The expected answers stay here,
+    # so the student's code can't see them or fake a pass.
+    inputs = json.dumps([test["args"] for test in test_cases])
 
-    # Combine the student's code and tests
-    combined_code = source_code + "\n\n" + test_code + """
+    # The harness runs the student's code itself, so it can report a syntax
+    # error or a missing function clearly, and capture what each test printed.
+    combined_code = f"""
+import contextlib as _contextlib
+import io as _io
+import json as _json
 
-passed = 0
-failed = 0
-runtime_error = False
+_source = {source_code!r}
+_report = {{"error": None, "printed": "", "results": []}}
+_namespace = {{"__name__": "solution"}}
 
-for name, function in list(globals().items()):
-    if name.startswith("test_") and callable(function):
-        try:
-            function()
-            passed += 1
-        except AssertionError:
-            failed += 1
-        except Exception:
-            runtime_error = True
-            break
-
-if runtime_error:
-    print("CODESITE_RESULT:0:0:RUNTIME_ERROR")
+try:
+    _compiled = compile(_source, "solution.py", "exec")
+except SyntaxError as _e:
+    _report["error"] = f"SyntaxError on line {{_e.lineno}}: {{_e.msg}}"
 else:
-    print(f"CODESITE_RESULT:{passed}:{failed}:COMPLETED")
+    _printed = _io.StringIO()
+    try:
+        with _contextlib.redirect_stdout(_printed):
+            exec(_compiled, _namespace)
+    except BaseException as _e:
+        _report["error"] = type(_e).__name__ + ": " + str(_e)[:200]
+    _report["printed"] = _printed.getvalue()[:500]
+
+    _function = _namespace.get({function_name!r})
+    if _report["error"] is None and not callable(_function):
+        _report["error"] = "No function called {function_name} was found. Check the spelling of its name."
+
+    if _report["error"] is None:
+        for _args in _json.loads({inputs!r}):
+            _out = _io.StringIO()
+            try:
+                with _contextlib.redirect_stdout(_out):
+                    _value = _function(*_args)
+                _json.dumps(_value)
+                _report["results"].append({{"ok": True, "value": _value, "printed": _out.getvalue()[:500]}})
+            except BaseException as _e:
+                _report["results"].append({{"ok": False, "error": type(_e).__name__ + ": " + str(_e)[:200], "printed": _out.getvalue()[:500]}})
+
+print("CODESITE_OUTPUTS:" + _json.dumps(_report))
 """
 
     # Runner connection
@@ -57,28 +76,53 @@ else:
         result = response.json()
 
     except (requests.RequestException, ValueError):
-        return 0, 0, "Error"
+        return 0, 0, "Error", [], None
 
     # Check the runner's result
     status = result.get("status")
 
     if status == "time_limit":
-        return 0, 0, "Time Limit Exceeded"
+        return 0, total, "Time Limit Exceeded", [], None
 
     if status != "ok" or result.get("exit_code") != 0:
-        return 0, 0, "Runtime Error"
+        return 0, total, "Runtime Error", [], None
 
-    # Read passed and failed tests
+    # Find the outputs line (the last one, in case the student printed their own)
     output = result.get("stdout") or ""
+    lines = [line for line in output.splitlines() if line.startswith("CODESITE_OUTPUTS:")]
 
-    for line in output.splitlines():
-        if line.startswith("CODESITE_RESULT:"):
-            parts = line.split(":")
+    try:
+        report = json.loads(lines[-1][len("CODESITE_OUTPUTS:"):])
+        outputs = report["results"]
+    except (IndexError, ValueError, KeyError, TypeError):
+        return 0, total, "Runtime Error", [], None
 
-            if parts[3] == "RUNTIME_ERROR":
-                return 0, 0, "Runtime Error"
+    if report.get("error"):
+        return 0, total, "Runtime Error", [], report["error"]
 
-            if parts[3] == "COMPLETED":
-                return int(parts[1]), int(parts[2]), "Completed"
+    if not isinstance(outputs, list) or len(outputs) != total:
+        return 0, total, "Runtime Error", [], None
 
-    return 0, 0, "Error"
+    # Mark each test against the expected answer
+    results = []
+    for output, test in zip(outputs, test_cases):
+        ok = isinstance(output, dict) and output.get("ok")
+        passed = bool(ok) and answers_match(output.get("value"), test["expected"])
+        results.append({
+            "passed": passed,
+            "got": output.get("value") if ok else None,
+            "error": None if ok else output.get("error", "Error"),
+            "printed": output.get("printed", "") if isinstance(output, dict) else "",
+        })
+
+    passed = sum(1 for r in results if r["passed"])
+    return passed, total - passed, "Completed", results, None
+
+
+def answers_match(got, expected):
+    # Decimals are compared with a tiny tolerance, so 0.1 + 0.2 counts as 0.3
+    if isinstance(got, bool) or isinstance(expected, bool):
+        return got is expected
+    if isinstance(got, (int, float)) and isinstance(expected, (int, float)):
+        return math.isclose(got, expected, rel_tol=1e-9, abs_tol=1e-9)
+    return got == expected

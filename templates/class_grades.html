@@ -1,22 +1,23 @@
 {% extends "class_base.html" %}
- 
+
 {% block content %}
     <section class="panel">
         <h2>Grades</h2>
+        <p>Each mark is the student's best score on every problem in the pack, added up.</p>
         {% if students %}
             <table class="activity">
                 <tr>
                     <th>Student</th>
-                    {% for problem in problems %}
-                        <th>{{ problem.title }}</th>
+                    {% for pack in packs %}
+                        <th>{{ pack.name }}</th>
                     {% endfor %}
                 </tr>
                 {% for student in students %}
                     <tr>
                         <td>{{ student.name }}</td>
-                        {% for problem in problems %}
-                            {% set grade = grades.get(student.id, {}).get(problem.id) %}
-                            <td>{{ grade.best ~ "/" ~ grade.total if grade else "-" }}</td>
+                        {% for pack in packs %}
+                            {% set score = grades[(student.id, pack.id)] %}
+                            <td>{{ score }}/{{ pack.total_tests }} ({{ percent(score, pack.total_tests) }}%)</td>
                         {% endfor %}
                     </tr>
                 {% endfor %}
