@@ -1,0 +1,88 @@
+{% extends "class_base.html" %}
+
+{% block content %}
+    <a href="{{ url_for('class_classwork', class_id=class_info.id) }}">&larr; Back to classwork</a>
+
+    <form action="{{ url_for('create_assignment', class_id=class_info.id) }}" method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <section class="panel recent-panel">
+            <h2>New assignment</h2>
+            {% if error %}
+                <p class="error">{{ error }}</p>
+            {% endif %}
+            <div class="assignment-fields">
+                <label>Title
+                    <input type="text" name="title" maxlength="100" value="{{ title }}" required>
+                </label>
+                <label>Due
+                    <input type="datetime-local" name="due_at" value="{{ due_at }}" required>
+                </label>
+            </div>
+            <p>Tick the problems to include. Only submissions made before the due date count.</p>
+        </section>
+
+        {% for pack in packs %}
+            <section class="pack">
+                <div class="pack-header">
+                    <div>
+                        <h2>{{ pack.name }}</h2>
+                        <p>{{ pack.problems | length }} problems</p>
+                    </div>
+                    <label class="pick-pack">
+                        <input type="checkbox" class="select-pack"> Select whole pack
+                    </label>
+                </div>
+
+                <div class="dashboard-grid">
+                    {% for problem in pack.problems %}
+                        <label class="panel problem-card pick-card">
+                            <input type="checkbox" name="problem_ids" value="{{ problem.id }}" {{ "checked" if problem.id|string in picked }}>
+                            <div class="problem-info">
+                                <h3>{{ problem.title }}</h3>
+                                <p>Difficulty: {{ problem.difficulty }}</p>
+                            </div>
+                        </label>
+                    {% endfor %}
+                </div>
+            </section>
+        {% endfor %}
+
+        <div class="create-bar">
+            <span id="picked-count">0 problems selected</span>
+            <button type="submit" class="submit-button">Create assignment</button>
+        </div>
+    </form>
+
+    <script>
+        const problemBoxes = document.querySelectorAll("input[name=problem_ids]");
+
+        // Keep the count and each pack's "Select whole pack" box up to date
+        function update() {
+            const count = document.querySelectorAll("input[name=problem_ids]:checked").length;
+            document.getElementById("picked-count").textContent =
+                count + (count === 1 ? " problem" : " problems") + " selected";
+
+            document.querySelectorAll(".pack").forEach(function (pack) {
+                const boxes = pack.querySelectorAll("input[name=problem_ids]");
+                pack.querySelector(".select-pack").checked =
+                    Array.from(boxes).every(function (box) { return box.checked; });
+            });
+        }
+
+        document.querySelectorAll(".select-pack").forEach(function (packBox) {
+            packBox.addEventListener("change", function () {
+                packBox.closest(".pack").querySelectorAll("input[name=problem_ids]").forEach(function (box) {
+                    box.checked = packBox.checked;
+                });
+                update();
+            });
+        });
+
+        problemBoxes.forEach(function (box) {
+            box.addEventListener("change", update);
+        });
+
+        update();
+    </script>
+{% endblock %}

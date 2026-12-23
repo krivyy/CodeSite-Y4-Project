@@ -58,7 +58,23 @@
         <div class="dashboard-grid">
             <section class="panel" id="assignments">
                 <h2>My assignments</h2>
-                <p>No assignments available yet</p>
+                {% if upcoming %}
+                    <table class="activity">
+                        <tr><th>Assignment</th><th>Due</th><th>Score</th></tr>
+                        {% for assignment in upcoming %}
+                            <tr>
+                                <td>
+                                    <a href="{{ url_for('class_assignment', class_id=assignment.class_id, assignment_id=assignment.id) }}">{{ assignment.title }}</a>
+                                    <br><span class="muted">{{ assignment.class_name }}</span>
+                                </td>
+                                <td>{{ assignment.due_at.strftime("%d %b %H:%M") }}</td>
+                                <td>{{ percent(assignment.score, assignment.total_tests) }}%</td>
+                            </tr>
+                        {% endfor %}
+                    </table>
+                {% else %}
+                    <p>No assignments due</p>
+                {% endif %}
             </section>
 
             <section class="panel" id="progress">

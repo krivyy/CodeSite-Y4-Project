@@ -1,8 +1,50 @@
 {% extends "class_base.html" %}
- 
+
 {% block content %}
     <section class="panel">
-        <h2>Classwork</h2>
-        <p>No classwork yet</p>
+        <div class="panel-header">
+            <h2>Assignments</h2>
+            {% if is_teacher %}
+                <a class="submit-button" href="{{ url_for('new_assignment', class_id=class_info.id) }}">New assignment</a>
+            {% endif %}
+        </div>
+        {% if assignments %}
+            <table class="activity">
+                <tr>
+                    <th>Title</th>
+                    <th>Due</th>
+                    <th>Problems</th>
+                    {% if is_teacher %}
+                        <th>Completed</th>
+                        <th></th>
+                    {% else %}
+                        <th>Score</th>
+                        <th>Status</th>
+                    {% endif %}
+                </tr>
+                {% for assignment in assignments %}
+                    <tr>
+                        <td><a href="{{ url_for('class_assignment', class_id=class_info.id, assignment_id=assignment.id) }}">{{ assignment.title }}</a></td>
+                        <td>{{ assignment.due_at.strftime("%d %b %Y %H:%M") }}{{ " (closed)" if assignment.is_closed }}</td>
+                        <td>{{ assignment.problems | length }}</td>
+                        {% if is_teacher %}
+                            <td>{{ assignment.completed }}/{{ assignment.students }}</td>
+                            <td>
+                                <form action="{{ url_for('delete_assignment', class_id=class_info.id, assignment_id=assignment.id) }}" method="POST"
+                                      onsubmit="return confirm('Delete this assignment? Student submissions are kept.');">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="link-button">Delete</button>
+                                </form>
+                            </td>
+                        {% else %}
+                            <td>{{ assignment.score }}/{{ assignment.total_tests }} ({{ percent(assignment.score, assignment.total_tests) }}%)</td>
+                            <td>{{ assignment.status }}</td>
+                        {% endif %}
+                    </tr>
+                {% endfor %}
+            </table>
+        {% else %}
+            <p>No assignments yet</p>
+        {% endif %}
     </section>
 {% endblock %}

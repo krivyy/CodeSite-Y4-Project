@@ -1,0 +1,62 @@
+{% extends "class_base.html" %}
+
+{% block content %}
+    <a href="{{ url_for('class_classwork', class_id=class_info.id) }}">&larr; Back to classwork</a>
+
+    <section class="panel recent-panel">
+        <h2>{{ assignment.title }}</h2>
+        <p>
+            Due {{ assignment.due_at.strftime("%d %b %Y %H:%M") }}{{ " (closed)" if assignment.is_closed }}.
+            Only submissions made before the due date count.
+        </p>
+        {% if not is_teacher %}
+            <p>
+                Your score: <strong>{{ assignment.score }}/{{ assignment.total_tests }} ({{ percent(assignment.score, assignment.total_tests) }}%)</strong>
+                - {{ assignment.status }}
+            </p>
+        {% endif %}
+    </section>
+
+    {% if is_teacher %}
+        <section class="panel recent-panel">
+            <h2>Marks</h2>
+            {% if students %}
+                <table class="activity">
+                    <tr>
+                        <th>Student</th>
+                        {% for problem in assignment.problems %}
+                            <th>{{ problem.title }}</th>
+                        {% endfor %}
+                        <th>Total</th>
+                    </tr>
+                    {% for student in students %}
+                        <tr>
+                            <td>{{ student.name }}</td>
+                            {% for problem in assignment.problems %}
+                                <td>{{ best.get((assignment.id, student.id, problem.id), 0) }}/{{ problem.total_tests }}</td>
+                            {% endfor %}
+                            <td>{{ student.score }}/{{ assignment.total_tests }} ({{ percent(student.score, assignment.total_tests) }}%)</td>
+                        </tr>
+                    {% endfor %}
+                </table>
+            {% else %}
+                <p>No students yet</p>
+            {% endif %}
+        </section>
+    {% else %}
+        <section class="panel recent-panel">
+            <h2>Problems</h2>
+            <table class="activity">
+                <tr><th>Problem</th><th>Difficulty</th><th>Best score</th></tr>
+                {% for problem in assignment.problems %}
+                    {% set score = best.get((assignment.id, user_id, problem.id), 0) %}
+                    <tr>
+                        <td><a href="{{ url_for('problem', problem_id=problem.id) }}">{{ problem.title }}</a></td>
+                        <td>{{ problem.difficulty }}</td>
+                        <td>{{ score }}/{{ problem.total_tests }} ({{ percent(score, problem.total_tests) }}%)</td>
+                    </tr>
+                {% endfor %}
+            </table>
+        </section>
+    {% endif %}
+{% endblock %}

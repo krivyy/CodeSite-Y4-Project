@@ -7,6 +7,7 @@ from run import run_tests
 import os
 from flask_wtf.csrf import CSRFProtect
 import secrets
+from datetime import datetime, timedelta
 
 app = Flask(__name__)
 app.secret_key = os.environ["SECRET_KEY"]
@@ -149,10 +150,23 @@ def student_dashboard(error=None):
         )
         solved_problems = cursor.fetchall()[0][0]
  
+    # Assignments that are still open, from every class, soonest first
+    upcoming = []
+    for class_row in my_classes:
+        assignments, best = get_assignments(class_row["id"])
+        for assignment in assignments:
+            if not assignment["is_closed"]:
+                add_student_mark(assignment, best, session["user_id"])
+                assignment["class_id"] = class_row["id"]
+                assignment["class_name"] = class_row["name"]
+                upcoming.append(assignment)
+    upcoming.sort(key=lambda assignment: assignment["due_at"])
+
     return render_template(
         "student_dashboard.html",
         error=error,
         my_classes=my_classes,
+        upcoming=upcoming,
         total_problems=total_problems,
         solved_problems=solved_problems
     )
@@ -315,24 +329,262 @@ def class_stream(class_id):
     )
  
  
+# Assignments
+def get_assignments(class_id):
+    # Every assignment in the class (soonest due first) with its problems, plus
+    # best[(assignment_id, user_id, problem_id)] = best score from BEFORE the due date.
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            """
+            SELECT id, title, due_at, NOW() > due_at AS is_closed
+            FROM assignments
+            WHERE class_id = %s
+            ORDER BY due_at
+            """,
+            (class_id,)
+        )
+        assignments = rows_as_dicts(cursor)
+
+        cursor.execute(
+            """
+            SELECT assignment_problems.assignment_id, problems.id, problems.title,
+                   problems.difficulty,
+                   (SELECT COUNT(*) FROM test_cases
+                    WHERE test_cases.problem_id = problems.id) AS total_tests
+            FROM assignment_problems
+            JOIN assignments ON assignments.id = assignment_problems.assignment_id
+            JOIN problems ON problems.id = assignment_problems.problem_id
+            WHERE assignments.class_id = %s
+            ORDER BY problems.id
+            """,
+            (class_id,)
+        )
+        problems = rows_as_dicts(cursor)
+
+        # Late submissions are still saved, they just don't count here
+        cursor.execute(
+            """
+            SELECT assignments.id AS assignment_id, submissions.user_id,
+                   submissions.problem_id, MAX(submissions.passed_tests) AS best
+            FROM assignments
+            JOIN assignment_problems ON assignment_problems.assignment_id = assignments.id
+            JOIN submissions ON submissions.problem_id = assignment_problems.problem_id
+                            AND submissions.submitted_at <= assignments.due_at
+            WHERE assignments.class_id = %s
+            GROUP BY assignments.id, submissions.user_id, submissions.problem_id
+            """,
+            (class_id,)
+        )
+        best = {
+            (row["assignment_id"], row["user_id"], row["problem_id"]): row["best"]
+            for row in rows_as_dicts(cursor)
+        }
+
+    for assignment in assignments:
+        assignment["problems"] = [p for p in problems if p["assignment_id"] == assignment["id"]]
+        assignment["total_tests"] = sum(p["total_tests"] for p in assignment["problems"])
+
+    return assignments, best
+
+
+def get_score(assignment, best, student_id):
+    # A student's best scores on each problem added up, e.g. 23 out of 30 tests
+    return sum(best.get((assignment["id"], student_id, p["id"]), 0) for p in assignment["problems"])
+
+
+def add_student_mark(assignment, best, student_id):
+    score = get_score(assignment, best, student_id)
+    assignment["score"] = score
+
+    if assignment["total_tests"] and score == assignment["total_tests"]:
+        assignment["status"] = "Complete"
+    elif assignment["is_closed"]:
+        assignment["status"] = "Closed"
+    elif score > 0:
+        assignment["status"] = "In progress"
+    else:
+        assignment["status"] = "Not started"
+
+
+def get_packs():
+    # Every pack with its problems, for picking problems when making an assignment
+    with UseDatabase(db_config) as cursor:
+        cursor.execute("SELECT id, name FROM problem_packs ORDER BY position, id")
+        packs = rows_as_dicts(cursor)
+
+        cursor.execute("SELECT id, title, difficulty, pack_id FROM problems ORDER BY id")
+        problems = rows_as_dicts(cursor)
+
+    for pack in packs:
+        pack["problems"] = [p for p in problems if p["pack_id"] == pack["id"]]
+
+    return packs
+
+
 # Classwork tab
 @app.get("/class/<int:class_id>/classwork")
 def class_classwork(class_id):
     if "user_id" not in session:
         return redirect("/login")
- 
+
     class_info, is_teacher = get_class(class_id)
     if not class_info:
         return "Class not found", 404
- 
+
+    assignments, best = get_assignments(class_id)
+
+    if is_teacher:
+        students = get_students(class_id)
+        for assignment in assignments:
+            assignment["completed"] = sum(
+                1 for student in students
+                if assignment["total_tests"] and get_score(assignment, best, student["id"]) == assignment["total_tests"]
+            )
+            assignment["students"] = len(students)
+    else:
+        for assignment in assignments:
+            add_student_mark(assignment, best, session["user_id"])
+
     return render_template(
         "class_classwork.html",
         class_info=class_info,
         is_teacher=is_teacher,
-        tab="classwork"
+        tab="classwork",
+        assignments=assignments
     )
- 
- 
+
+
+# New assignment page: looks like the problems page, with a tick box on every problem
+@app.get("/class/<int:class_id>/assignments/new")
+def new_assignment(class_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    return show_new_assignment(class_id)
+
+
+def show_new_assignment(class_id, error=None):
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not is_teacher:
+        return "Class not found", 404
+
+    # Due date starts as one week from now at 23:59, so most teachers don't need to touch it
+    default_due = datetime.now().replace(hour=23, minute=59, second=0, microsecond=0) + timedelta(days=7)
+
+    return render_template(
+        "assignment_create.html",
+        class_info=class_info,
+        is_teacher=is_teacher,
+        tab="classwork",
+        packs=get_packs(),
+        error=error,
+        title=request.form.get("title", ""),
+        due_at=request.form.get("due_at") or default_due.strftime("%Y-%m-%dT%H:%M"),
+        picked=request.form.getlist("problem_ids")
+    )
+
+
+@app.post("/class/<int:class_id>/assignments")
+def create_assignment(class_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not is_teacher:
+        return "Class not found", 404
+
+    title = request.form.get("title", "").strip()
+    problem_ids = set(request.form.getlist("problem_ids", type=int))
+
+    try:
+        due_at = datetime.fromisoformat(request.form.get("due_at", ""))
+    except ValueError:
+        due_at = None
+
+    if not title or len(title) > 100:
+        return show_new_assignment(class_id, error="Please give the assignment a title (up to 100 characters).")
+
+    if not due_at:
+        return show_new_assignment(class_id, error="Please pick a due date.")
+
+    if due_at <= datetime.now():
+        return show_new_assignment(class_id, error="The due date must be in the future.")
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute("SELECT id FROM problems")
+        problem_ids &= {row[0] for row in cursor.fetchall()}
+
+        if problem_ids:
+            cursor.execute(
+                "INSERT INTO assignments (class_id, title, due_at) VALUES (%s, %s, %s)",
+                (class_id, title, due_at)
+            )
+            assignment_id = cursor.lastrowid
+            cursor.executemany(
+                "INSERT INTO assignment_problems (assignment_id, problem_id) VALUES (%s, %s)",
+                [(assignment_id, problem_id) for problem_id in sorted(problem_ids)]
+            )
+
+    if not problem_ids:
+        return show_new_assignment(class_id, error="Please pick at least one problem.")
+
+    return redirect(f"/class/{class_id}/classwork")
+
+
+@app.post("/class/<int:class_id>/assignment/<int:assignment_id>/delete")
+def delete_assignment(class_id, assignment_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not is_teacher:
+        return "Class not found", 404
+
+    with UseDatabase(db_config) as cursor:
+        # Its problems are removed too (ON DELETE CASCADE). Submissions are kept.
+        cursor.execute(
+            "DELETE FROM assignments WHERE id = %s AND class_id = %s",
+            (assignment_id, class_id)
+        )
+
+    return redirect(f"/class/{class_id}/classwork")
+
+
+@app.get("/class/<int:class_id>/assignment/<int:assignment_id>")
+def class_assignment(class_id, assignment_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info:
+        return "Class not found", 404
+
+    assignments, best = get_assignments(class_id)
+    matches = [a for a in assignments if a["id"] == assignment_id]
+    if not matches:
+        return "Assignment not found", 404
+
+    assignment = matches[0]
+    students = get_students(class_id) if is_teacher else []
+
+    for student in students:
+        student["score"] = get_score(assignment, best, student["id"])
+
+    if not is_teacher:
+        add_student_mark(assignment, best, session["user_id"])
+
+    return render_template(
+        "assignment_view.html",
+        class_info=class_info,
+        is_teacher=is_teacher,
+        tab="classwork",
+        assignment=assignment,
+        students=students,
+        best=best,
+        user_id=session["user_id"]
+    )
+
+
 # People tab
 @app.get("/class/<int:class_id>/people")
 def class_people(class_id):
@@ -363,45 +615,18 @@ def class_grades(class_id):
         return "Class not found", 404
  
     students = get_students(class_id)
- 
-    with UseDatabase(db_config) as cursor:
-        cursor.execute("SELECT id, name FROM problem_packs ORDER BY position, id")
-        packs = rows_as_dicts(cursor)
-
-        cursor.execute(
-            """
-            SELECT problems.id, problems.pack_id,
-                   (SELECT COUNT(*) FROM test_cases
-                    WHERE test_cases.problem_id = problems.id) AS total_tests
-            FROM problems
-            """
-        )
-        problems = rows_as_dicts(cursor)
-
-        # Each student's best score on each problem
-        cursor.execute(
-            """
-            SELECT submissions.user_id, submissions.problem_id,
-                   MAX(submissions.passed_tests) AS best
-            FROM submissions
-            JOIN class_members ON class_members.student_id = submissions.user_id
-            WHERE class_members.class_id = %s
-            GROUP BY submissions.user_id, submissions.problem_id
-            """,
-            (class_id,)
-        )
-        best = {(row["user_id"], row["problem_id"]): row["best"] for row in rows_as_dicts(cursor)}
-
-    # Each pack's mark for each student: their best scores added up, out of all the pack's tests
-    for pack in packs:
-        pack["total_tests"] = sum(p["total_tests"] for p in problems if p["pack_id"] == pack["id"])
+    assignments, best = get_assignments(class_id)
 
     grades = {}
     for student in students:
-        for pack in packs:
-            grades[(student["id"], pack["id"])] = sum(
-                best.get((student["id"], p["id"]), 0) for p in problems if p["pack_id"] == pack["id"]
-            )
+        percents = []
+        for assignment in assignments:
+            score = get_score(assignment, best, student["id"])
+            grades[(student["id"], assignment["id"])] = score
+            percents.append(percent(score, assignment["total_tests"]))
+
+        # Every assignment counts the same, however many tests it has
+        student["average"] = round(sum(percents) / len(percents)) if percents else 0
 
     return render_template(
         "class_grades.html",
@@ -409,7 +634,7 @@ def class_grades(class_id):
         is_teacher=is_teacher,
         tab="grades",
         students=students,
-        packs=packs,
+        assignments=assignments,
         grades=grades
     )
 
@@ -638,4 +863,4 @@ def logout():
     return redirect("/")
  
 if __name__ == "__main__":
-    app.run(debug=False)
+    app.run(debug=False)

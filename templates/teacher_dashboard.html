@@ -36,7 +36,6 @@
                     {% for class in my_classes %}
                         <a class="class-card" href="{{ url_for('class_stream', class_id=class.id) }}">
                             <h3>{{ class.name }}</h3>
-                            <p>Code: <strong>{{ class.join_code }}</strong></p>
                             <p>{{ class.students }} students</p>
                         </a>
                     {% endfor %}

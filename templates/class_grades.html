@@ -3,22 +3,26 @@
 {% block content %}
     <section class="panel">
         <h2>Grades</h2>
-        <p>Each mark is the student's best score on every problem in the pack, added up.</p>
-        {% if students %}
+        <p>Each mark is the student's best score on every problem in the assignment, added up. Only submissions made before the due date count.</p>
+        {% if not assignments %}
+            <p>No assignments yet</p>
+        {% elif students %}
             <table class="activity">
                 <tr>
                     <th>Student</th>
-                    {% for pack in packs %}
-                        <th>{{ pack.name }}</th>
+                    {% for assignment in assignments %}
+                        <th><a href="{{ url_for('class_assignment', class_id=class_info.id, assignment_id=assignment.id) }}">{{ assignment.title }}</a></th>
                     {% endfor %}
+                    <th>Average</th>
                 </tr>
                 {% for student in students %}
                     <tr>
                         <td>{{ student.name }}</td>
-                        {% for pack in packs %}
-                            {% set score = grades[(student.id, pack.id)] %}
-                            <td>{{ score }}/{{ pack.total_tests }} ({{ percent(score, pack.total_tests) }}%)</td>
+                        {% for assignment in assignments %}
+                            {% set score = grades[(student.id, assignment.id)] %}
+                            <td>{{ score }}/{{ assignment.total_tests }} ({{ percent(score, assignment.total_tests) }}%)</td>
                         {% endfor %}
+                        <td><strong>{{ student.average }}%</strong></td>
                     </tr>
                 {% endfor %}
             </table>
