@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, redirect, session
+from flask import Flask, render_template, request, redirect, session, abort
 from DBcm import UseDatabase
 from werkzeug.security import generate_password_hash, check_password_hash
 import re
@@ -28,6 +28,14 @@ db_config = {
 def rows_as_dicts(cursor):
     columns = [column[0] for column in cursor.description]
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+
+# Error pages
+@app.errorhandler(400)
+@app.errorhandler(404)
+@app.errorhandler(429)
+def error_page(error):
+    return render_template("error.html", error=error), error.code
 
 
 # Home Page
@@ -140,15 +148,6 @@ def student_dashboard(error=None):
         cursor.execute("SELECT COUNT(*) FROM problems")
         total_problems = cursor.fetchall()[0][0]
  
-        cursor.execute(
-            """
-            SELECT COUNT(DISTINCT problem_id)
-            FROM submissions
-            WHERE user_id = %s AND status = 'Accepted'
-            """,
-            (session["user_id"],)
-        )
-        solved_problems = cursor.fetchall()[0][0]
  
     # Assignments that are still open, from every class, soonest first
     upcoming = []
@@ -168,7 +167,7 @@ def student_dashboard(error=None):
         my_classes=my_classes,
         upcoming=upcoming,
         total_problems=total_problems,
-        solved_problems=solved_problems
+        stats=get_stats([session["user_id"]])[session["user_id"]]
     )
  
  
@@ -252,7 +251,7 @@ def get_class(class_id):
         cursor.execute(
             """
             SELECT classes.id, classes.name, classes.join_code, classes.teacher_id,
-                   users.name AS teacher_name
+                   classes.show_leaderboard, users.name AS teacher_name
             FROM classes
             JOIN users ON users.id = classes.teacher_id
             WHERE classes.id = %s
@@ -298,7 +297,7 @@ def class_stream(class_id):
  
     class_info, is_teacher = get_class(class_id)
     if not class_info:
-        return "Class not found", 404
+        abort(404, "Class not found.")
  
     recent_submissions = []
     if is_teacher:
@@ -429,7 +428,7 @@ def class_classwork(class_id):
 
     class_info, is_teacher = get_class(class_id)
     if not class_info:
-        return "Class not found", 404
+        abort(404, "Class not found.")
 
     assignments, best = get_assignments(class_id)
 
@@ -454,22 +453,51 @@ def class_classwork(class_id):
     )
 
 
-# New assignment page: looks like the problems page, with a tick box on every problem
+def get_assignment(class_id, assignment_id):
+    assignments, best = get_assignments(class_id)
+    matches = [a for a in assignments if a["id"] == assignment_id]
+    if not matches:
+        abort(404, "Assignment not found.")
+    return matches[0], best
+
+
+# New and edit assignment page
 @app.get("/class/<int:class_id>/assignments/new")
 def new_assignment(class_id):
     if "user_id" not in session:
         return redirect("/login")
 
-    return show_new_assignment(class_id)
+    return show_assignment_form(class_id)
 
 
-def show_new_assignment(class_id, error=None):
+@app.get("/class/<int:class_id>/assignment/<int:assignment_id>/edit")
+def edit_assignment(class_id, assignment_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    return show_assignment_form(class_id, assignment_id)
+
+
+def show_assignment_form(class_id, assignment_id=None, error=None):
     class_info, is_teacher = get_class(class_id)
     if not class_info or not is_teacher:
-        return "Class not found", 404
+        abort(404, "Class not found.")
 
-    # Due date starts as one week from now at 23:59, so most teachers don't need to touch it
-    default_due = datetime.now().replace(hour=23, minute=59, second=0, microsecond=0) + timedelta(days=7)
+    assignment = get_assignment(class_id, assignment_id)[0] if assignment_id else None
+
+    if request.method == "POST":
+        # Keep what the teacher typed
+        title = request.form.get("title", "")
+        due_at = request.form.get("due_at", "")
+        picked = request.form.getlist("problem_ids")
+    elif assignment:
+        title = assignment["title"]
+        due_at = assignment["due_at"].strftime("%Y-%m-%dT%H:%M")
+        picked = [str(p["id"]) for p in assignment["problems"]]
+    else:
+        title = ""
+        due_at = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%dT23:59")
+        picked = []
 
     return render_template(
         "assignment_create.html",
@@ -477,11 +505,41 @@ def show_new_assignment(class_id, error=None):
         is_teacher=is_teacher,
         tab="classwork",
         packs=get_packs(),
+        assignment=assignment,
         error=error,
-        title=request.form.get("title", ""),
-        due_at=request.form.get("due_at") or default_due.strftime("%Y-%m-%dT%H:%M"),
-        picked=request.form.getlist("problem_ids")
+        title=title,
+        due_at=due_at,
+        picked=picked
     )
+
+
+def read_assignment_form(new):
+    # Checks the create/edit form
+    title = request.form.get("title", "").strip()
+    problem_ids = set(request.form.getlist("problem_ids", type=int))
+
+    try:
+        due_at = datetime.fromisoformat(request.form.get("due_at", ""))
+    except ValueError:
+        due_at = None
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute("SELECT id FROM problems")
+        problem_ids &= {row[0] for row in cursor.fetchall()}
+
+    if not title or len(title) > 100:
+        error = "Please give the assignment a title (up to 100 characters)."
+    elif not due_at:
+        error = "Please pick a due date."
+    elif new and due_at <= datetime.now():
+        # Edits may use a past date to close early
+        error = "The due date must be in the future."
+    elif not problem_ids:
+        error = "Please pick at least one problem."
+    else:
+        error = None
+
+    return title, due_at, sorted(problem_ids), error
 
 
 @app.post("/class/<int:class_id>/assignments")
@@ -491,44 +549,54 @@ def create_assignment(class_id):
 
     class_info, is_teacher = get_class(class_id)
     if not class_info or not is_teacher:
-        return "Class not found", 404
+        abort(404, "Class not found.")
 
-    title = request.form.get("title", "").strip()
-    problem_ids = set(request.form.getlist("problem_ids", type=int))
-
-    try:
-        due_at = datetime.fromisoformat(request.form.get("due_at", ""))
-    except ValueError:
-        due_at = None
-
-    if not title or len(title) > 100:
-        return show_new_assignment(class_id, error="Please give the assignment a title (up to 100 characters).")
-
-    if not due_at:
-        return show_new_assignment(class_id, error="Please pick a due date.")
-
-    if due_at <= datetime.now():
-        return show_new_assignment(class_id, error="The due date must be in the future.")
+    title, due_at, problem_ids, error = read_assignment_form(new=True)
+    if error:
+        return show_assignment_form(class_id, error=error)
 
     with UseDatabase(db_config) as cursor:
-        cursor.execute("SELECT id FROM problems")
-        problem_ids &= {row[0] for row in cursor.fetchall()}
-
-        if problem_ids:
-            cursor.execute(
-                "INSERT INTO assignments (class_id, title, due_at) VALUES (%s, %s, %s)",
-                (class_id, title, due_at)
-            )
-            assignment_id = cursor.lastrowid
-            cursor.executemany(
-                "INSERT INTO assignment_problems (assignment_id, problem_id) VALUES (%s, %s)",
-                [(assignment_id, problem_id) for problem_id in sorted(problem_ids)]
-            )
-
-    if not problem_ids:
-        return show_new_assignment(class_id, error="Please pick at least one problem.")
+        cursor.execute(
+            "INSERT INTO assignments (class_id, title, due_at) VALUES (%s, %s, %s)",
+            (class_id, title, due_at)
+        )
+        assignment_id = cursor.lastrowid
+        cursor.executemany(
+            "INSERT INTO assignment_problems (assignment_id, problem_id) VALUES (%s, %s)",
+            [(assignment_id, problem_id) for problem_id in problem_ids]
+        )
 
     return redirect(f"/class/{class_id}/classwork")
+
+
+@app.post("/class/<int:class_id>/assignment/<int:assignment_id>/edit")
+def edit_assignment_post(class_id, assignment_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not is_teacher:
+        abort(404, "Class not found.")
+
+    get_assignment(class_id, assignment_id)
+
+    title, due_at, problem_ids, error = read_assignment_form(new=False)
+    if error:
+        return show_assignment_form(class_id, assignment_id, error)
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            "UPDATE assignments SET title = %s, due_at = %s WHERE id = %s",
+            (title, due_at, assignment_id)
+        )
+        # Replace the problem list
+        cursor.execute("DELETE FROM assignment_problems WHERE assignment_id = %s", (assignment_id,))
+        cursor.executemany(
+            "INSERT INTO assignment_problems (assignment_id, problem_id) VALUES (%s, %s)",
+            [(assignment_id, problem_id) for problem_id in problem_ids]
+        )
+
+    return redirect(f"/class/{class_id}/assignment/{assignment_id}")
 
 
 @app.post("/class/<int:class_id>/assignment/<int:assignment_id>/delete")
@@ -538,7 +606,7 @@ def delete_assignment(class_id, assignment_id):
 
     class_info, is_teacher = get_class(class_id)
     if not class_info or not is_teacher:
-        return "Class not found", 404
+        abort(404, "Class not found.")
 
     with UseDatabase(db_config) as cursor:
         # Its problems are removed too (ON DELETE CASCADE). Submissions are kept.
@@ -557,14 +625,9 @@ def class_assignment(class_id, assignment_id):
 
     class_info, is_teacher = get_class(class_id)
     if not class_info:
-        return "Class not found", 404
+        abort(404, "Class not found.")
 
-    assignments, best = get_assignments(class_id)
-    matches = [a for a in assignments if a["id"] == assignment_id]
-    if not matches:
-        return "Assignment not found", 404
-
-    assignment = matches[0]
+    assignment, best = get_assignment(class_id, assignment_id)
     students = get_students(class_id) if is_teacher else []
 
     for student in students:
@@ -585,6 +648,111 @@ def class_assignment(class_id, assignment_id):
     )
 
 
+# Gamification: points and streaks
+POINTS = {"Easy": 10, "Medium": 20, "Hard": 30}
+
+
+def get_stats(user_ids):
+    # Points count each problem once. Streak = days in a row with an Accepted.
+    stats = {user_id: {"points": 0, "solved": 0, "streak": 0, "best_streak": 0} for user_id in user_ids}
+    if not user_ids:
+        return stats
+
+    placeholders = ", ".join(["%s"] * len(user_ids))
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            f"""
+            SELECT solved.user_id, problems.difficulty
+            FROM (SELECT DISTINCT user_id, problem_id FROM submissions
+                  WHERE status = 'Accepted' AND user_id IN ({placeholders})) AS solved
+            JOIN problems ON problems.id = solved.problem_id
+            """,
+            tuple(user_ids)
+        )
+        for user_id, difficulty in cursor.fetchall():
+            stats[user_id]["points"] += POINTS.get(difficulty, 0)
+            stats[user_id]["solved"] += 1
+
+        cursor.execute(
+            f"""
+            SELECT DISTINCT user_id, DATE(submitted_at)
+            FROM submissions
+            WHERE status = 'Accepted' AND user_id IN ({placeholders})
+            ORDER BY user_id, DATE(submitted_at)
+            """,
+            tuple(user_ids)
+        )
+        days = cursor.fetchall()
+
+        cursor.execute("SELECT CURDATE()")
+        today = cursor.fetchall()[0][0]
+
+    run, last = 0, {}
+    for user_id, day in days:
+        previous = last.get(user_id)
+        run = run + 1 if previous and (day - previous).days == 1 else 1
+        last[user_id] = day
+        stats[user_id]["best_streak"] = max(stats[user_id]["best_streak"], run)
+        # Still going if solved today or yesterday
+        if (today - day).days <= 1:
+            stats[user_id]["streak"] = run
+
+    return stats
+
+
+# Leaderboard tab
+@app.get("/class/<int:class_id>/leaderboard")
+def class_leaderboard(class_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not (is_teacher or class_info["show_leaderboard"]):
+        abort(404, "Class not found.")
+
+    students = get_students(class_id)
+    stats = get_stats([student["id"] for student in students])
+
+    for student in students:
+        student.update(stats[student["id"]])
+
+    students.sort(key=lambda student: (-student["points"], -student["solved"], student["name"]))
+
+    # Ties share a rank
+    for position, student in enumerate(students, start=1):
+        if position > 1 and student["points"] == students[position - 2]["points"]:
+            student["rank"] = students[position - 2]["rank"]
+        else:
+            student["rank"] = position
+
+    return render_template(
+        "class_leaderboard.html",
+        class_info=class_info,
+        is_teacher=is_teacher,
+        tab="leaderboard",
+        students=students
+    )
+
+
+@app.post("/class/<int:class_id>/leaderboard/toggle")
+def toggle_leaderboard(class_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not is_teacher:
+        abort(404, "Class not found.")
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            "UPDATE classes SET show_leaderboard = NOT show_leaderboard WHERE id = %s",
+            (class_id,)
+        )
+
+    return redirect(f"/class/{class_id}/leaderboard")
+
+
 # People tab
 @app.get("/class/<int:class_id>/people")
 def class_people(class_id):
@@ -593,7 +761,7 @@ def class_people(class_id):
  
     class_info, is_teacher = get_class(class_id)
     if not class_info:
-        return "Class not found", 404
+        abort(404, "Class not found.")
  
     return render_template(
         "class_people.html",
@@ -612,7 +780,7 @@ def class_grades(class_id):
  
     class_info, is_teacher = get_class(class_id)
     if not class_info or not is_teacher:
-        return "Class not found", 404
+        abort(404, "Class not found.")
  
     students = get_students(class_id)
     assignments, best = get_assignments(class_id)
@@ -705,31 +873,62 @@ def problems():
     return render_template("problems.html", packs=packs)
 
 
+def get_problem(problem_id):
+    with UseDatabase(db_config) as cursor:
+        cursor.execute("SELECT * FROM problems WHERE id = %s", (problem_id,))
+        rows = rows_as_dicts(cursor)
+
+    if not rows:
+        abort(404, "Problem not found.")
+
+    return rows[0]
+
+
+def get_assignment_context(problem_id):
+    # The assignment the problem was opened from, if valid
+    assignment_id = request.args.get("assignment", type=int)
+    if not assignment_id:
+        return None
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            """
+            SELECT assignments.id, assignments.title, assignments.due_at, assignments.class_id
+            FROM assignments
+            JOIN assignment_problems ON assignment_problems.assignment_id = assignments.id
+            JOIN classes ON classes.id = assignments.class_id
+            LEFT JOIN class_members ON class_members.class_id = classes.id
+                                   AND class_members.student_id = %s
+            WHERE assignments.id = %s AND assignment_problems.problem_id = %s
+              AND (classes.teacher_id = %s OR class_members.student_id IS NOT NULL)
+            """,
+            (session["user_id"], assignment_id, problem_id, session["user_id"])
+        )
+        rows = rows_as_dicts(cursor)
+
+    return rows[0] if rows else None
+
+
+def show_problem(problem, source_code=None, **result):
+    test_cases = get_test_cases(problem["id"])
+
+    return render_template(
+        "problem.html",
+        problem=problem,
+        examples=[test for test in test_cases if not test["is_hidden"]],
+        params=get_params(problem, len(test_cases[0]["args"]) if test_cases else 0),
+        starter_code=(problem["starter_code"] or "") if source_code is None else source_code,
+        assignment=get_assignment_context(problem["id"]),
+        **result
+    )
+
+
 @app.get("/problem/<int:problem_id>")
 def problem(problem_id):
     if "user_id" not in session:
         return redirect("/login")
 
-    with UseDatabase(db_config) as cursor:
-        cursor.execute(
-            "SELECT * FROM problems WHERE id = %s",
-            (problem_id,)
-        )
-        rows = rows_as_dicts(cursor)
-
-    if not rows:
-        return "Problem not found", 404
-
-    problem = rows[0]
-    examples = [test for test in get_test_cases(problem_id) if not test["is_hidden"]]
-
-    return render_template(
-        "problem.html",
-        problem=problem,
-        examples=examples,
-        params=get_params(problem, len(examples[0]["args"]) if examples else 0),
-        starter_code=problem["starter_code"] or ""
-    )
+    return show_problem(get_problem(problem_id))
 
 
 # Submit Solution
@@ -738,25 +937,19 @@ def submit(problem_id):
     if "user_id" not in session:
         return redirect("/login")
 
+    problem = get_problem(problem_id)
     source_code = request.form.get("source_code", "").strip()
 
+    # Shown on the problem page so the code isn't lost
+    def not_run(message):
+        return show_problem(problem, source_code, submitted=True, result_status="Not run",
+                            message=message, total=0, test_results=[])
+
     if len(source_code) > 2000:
-        return "Code is too long.", 400
+        return not_run("Your code is too long (2000 characters at most).")
 
     if not source_code:
-        return "Please enter some code.", 400
-
-    with UseDatabase(db_config) as cursor:
-        cursor.execute(
-            "SELECT * FROM problems WHERE id = %s",
-            (problem_id,)
-        )
-        rows = rows_as_dicts(cursor)
-
-    if not rows:
-        return "Problem not found", 404
-
-    problem = rows[0]
+        return not_run("Please enter some code.")
 
     with UseDatabase(db_config) as cursor:
         cursor.execute(
@@ -773,10 +966,15 @@ def submit(problem_id):
         recent_submission = cursor.fetchone()
 
     if recent_submission:
-        return "Please wait 5 seconds before submitting again.", 429
+        return not_run("Please wait 5 seconds before submitting again.")
 
     test_cases = get_test_cases(problem_id)
     passed, failed, status, results, error = run_tests(source_code, problem["function_name"], test_cases)
+
+    if status == "Judge Unavailable":
+        # Not saved, the code never ran
+        return not_run("The judge is unavailable right now. Please try again in a minute.")
+
     total = passed + failed
     score = f"{passed}/{total} tests passed ({percent(passed, total)}%)."
 
@@ -839,20 +1037,17 @@ def submit(problem_id):
     # Open the first failed case, like LeetCode
     failed_cases = [test["number"] for test in test_results if not test["passed"]]
 
-    return render_template(
-        "problem.html",
-        problem=problem,
+    return show_problem(
+        problem,
+        source_code,
+        submitted=True,
         message=message,
         result_status=result_status,
         passed=passed,
         total=total,
         error=error,
         test_results=test_results,
-        selected_case=failed_cases[0] if failed_cases else 1,
-        params=get_params(problem, len(test_cases[0]["args"]) if test_cases else 0),
-        submitted=True,
-        examples=[test for test in test_cases if not test["is_hidden"]],
-        starter_code=source_code
+        selected_case=failed_cases[0] if failed_cases else 1
     )
 
 
@@ -863,4 +1058,4 @@ def logout():
     return redirect("/")
  
 if __name__ == "__main__":
-    app.run(debug=False)
+    app.run(debug=False)

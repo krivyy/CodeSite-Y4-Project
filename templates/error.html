@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+
+{% block title %}{{ error.name }}{% endblock %}
+
+{% block main %}
+    <section class="panel recent-panel">
+        <h1>{{ error.name }}</h1>
+        <p>{{ error.description }}</p>
+        <a class="back-link" href="{{ url_for('dashboard') }}">&larr; Back to dashboard</a>
+    </section>
+{% endblock %}

@@ -76,10 +76,14 @@ print("CODESITE_OUTPUTS:" + _json.dumps(_report))
         result = response.json()
 
     except (requests.RequestException, ValueError):
-        return 0, 0, "Error", [], None
+        return 0, 0, "Judge Unavailable", [], None
 
     # Check the runner's result
     status = result.get("status")
+
+    if status == "error":
+        # Docker is down
+        return 0, 0, "Judge Unavailable", [], None
 
     if status == "time_limit":
         return 0, total, "Time Limit Exceeded", [], None

@@ -56,6 +56,15 @@ def kill_container(container_name):
         pass
 
 
+def docker_is_running():
+    try:
+        result = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def run_in_sandbox(code):
     container_name = f"codesite-{uuid.uuid4().hex[:16]}"
     process = subprocess.Popen(
@@ -107,8 +116,9 @@ def run_in_sandbox(code):
         return {"status": "time_limit"}
     if process.returncode == OOM_EXIT_CODE:
         return {"status": "memory_limit"}
-    if process.returncode == 125:
-        return {"status": "error"}   # If Docker fails to start a container
+    # Docker is down (exit 125, or no output and docker info fails)
+    if process.returncode == 125 or (process.returncode != 0 and not output and not docker_is_running()):
+        return {"status": "error"}
 
     return {
         "status": "ok",

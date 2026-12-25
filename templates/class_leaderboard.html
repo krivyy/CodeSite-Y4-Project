@@ -1,0 +1,38 @@
+{% extends "class_base.html" %}
+
+{% block content %}
+    <section class="panel">
+        <div class="panel-header">
+            <h2>Leaderboard</h2>
+            {% if is_teacher %}
+                <form action="{{ url_for('toggle_leaderboard', class_id=class_info.id) }}" method="POST">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="theme-button">
+                        {{ "Hide from students" if class_info.show_leaderboard else "Show to students" }}
+                    </button>
+                </form>
+            {% endif %}
+        </div>
+        {% if is_teacher and not class_info.show_leaderboard %}
+            <p>Students can't see the leaderboard right now.</p>
+        {% endif %}
+        <p>Easy problems are worth 10 points, Medium 20 and Hard 30. Each problem counts once.</p>
+
+        {% if students %}
+            <table class="activity">
+                <tr><th>Rank</th><th>Student</th><th>Points</th><th>Solved</th><th>Streak</th></tr>
+                {% for student in students %}
+                    <tr class="{{ 'my-row' if student.id == session.user_id }}">
+                        <td>{{ student.rank }}</td>
+                        <td>{{ student.name }}</td>
+                        <td><strong>{{ student.points }}</strong></td>
+                        <td>{{ student.solved }}</td>
+                        <td>{{ student.streak }} {{ "day" if student.streak == 1 else "days" }}</td>
+                    </tr>
+                {% endfor %}
+            </table>
+        {% else %}
+            <p>No students yet</p>
+        {% endif %}
+    </section>
+{% endblock %}

@@ -618,3 +618,54 @@ a.submit-button {
     color: #c62828;
     cursor: pointer;
 }
+
+.nav-links a.active {
+    color: var(--accent);
+    font-weight: bold;
+}
+
+.nav-user {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.nav-user span {
+    color: var(--muted);
+}
+
+a {
+    color: var(--accent);
+}
+
+.back-link {
+    display: inline-block;
+    margin-bottom: 4px;
+    color: var(--muted);
+    text-decoration: none;
+}
+
+.back-link:hover {
+    color: var(--accent);
+}
+
+.activity form {
+    display: inline;
+    margin-left: 10px;
+}
+
+.my-row td {
+    background: var(--background);
+    font-weight: bold;
+}
+
+.stat-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 24px;
+    color: var(--text);
+}
+
+.stat-row strong {
+    font-size: 24px;
+}

@@ -1,13 +1,17 @@
 {% extends "class_base.html" %}
 
 {% block content %}
-    <a href="{{ url_for('class_classwork', class_id=class_info.id) }}">&larr; Back to classwork</a>
-
-    <form action="{{ url_for('create_assignment', class_id=class_info.id) }}" method="POST">
+    {% if assignment %}
+        <a class="back-link" href="{{ url_for('class_assignment', class_id=class_info.id, assignment_id=assignment.id) }}">&larr; Back to {{ assignment.title }}</a>
+        <form action="{{ url_for('edit_assignment_post', class_id=class_info.id, assignment_id=assignment.id) }}" method="POST">
+    {% else %}
+        <a class="back-link" href="{{ url_for('class_classwork', class_id=class_info.id) }}">&larr; Back to classwork</a>
+        <form action="{{ url_for('create_assignment', class_id=class_info.id) }}" method="POST">
+    {% endif %}
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
         <section class="panel recent-panel">
-            <h2>New assignment</h2>
+            <h2>{{ "Edit assignment" if assignment else "New assignment" }}</h2>
             {% if error %}
                 <p class="error">{{ error }}</p>
             {% endif %}
@@ -50,7 +54,7 @@
 
         <div class="create-bar">
             <span id="picked-count">0 problems selected</span>
-            <button type="submit" class="submit-button">Create assignment</button>
+            <button type="submit" class="submit-button">{{ "Save changes" if assignment else "Create assignment" }}</button>
         </div>
     </form>
 
