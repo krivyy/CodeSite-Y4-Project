@@ -3,62 +3,76 @@
 {% block title %}Dashboard{% endblock %}
 
 {% block main %}
-    <h1>Dashboard</h1>
-    <section class="panel recent-panel" id="classes">
-        <h2>My classes</h2>
+    <div class="dashboard-top">
+        <h1>Dashboard</h1>
+        <div class="dashboard-stats">
+            <span>
+                <svg class="flame {{ 'flame-out' if not stats.streak }}" width="17" height="21" viewBox="24 17 32 45" aria-hidden="true">
+                    <path d="M41 18C44 28 55 33 55 46A15 15 0 0 1 25 46C25 39 29 35 31 30C33 34 35 36 37 36C39 31 38 24 41 18Z" fill="#e8702a"/>
+                    <path d="M41 38C42 43 47 45 47 51A7 7 0 0 1 33 51C33 47 36 46 37 43C38 45 39 45 40 45C41 43 40 41 41 38Z" fill="#ffc24a"/>
+                </svg>
+                <strong>{{ stats.streak }}</strong> day streak
+            </span>
+            <span><strong>{{ stats.points }}</strong> points</span>
+            <span><strong>{{ stats.solved }}/{{ total_problems }}</strong> solved</span>
+        </div>
+    </div>
+
+    {% include "schedule.html" %}
+
+    <section class="pack">
+        <div class="pack-header">
+            <h2>Classes</h2>
+            <form action="{{ url_for('join_class') }}" method="POST" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="text" name="join_code" placeholder="Class code" maxlength="6" required>
+                <button type="submit">Join</button>
+            </form>
+        </div>
         {% if error %}
             <p class="error">{{ error }}</p>
         {% endif %}
-        {% if my_classes %}
-            <div class="class-grid">
-                {% for class in my_classes %}
-                    <a class="class-card" href="{{ url_for('class_stream', class_id=class.id) }}">
-                        <h3>{{ class.name }}</h3>
-                        <p>{{ class.teacher_name }}</p>
-                    </a>
-                {% endfor %}
-            </div>
-        {% else %}
-            <p>You haven't joined a class yet</p>
-        {% endif %}
-        <form action="{{ url_for('join_class') }}" method="POST" class="inline-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="text" name="join_code" placeholder="Class code" maxlength="6" required>
-            <button type="submit">Join</button>
-        </form>
+        <div class="row-list">
+            {% for class in my_classes %}
+                <a class="row" href="{{ url_for('class_stream', class_id=class.id) }}" style="--line: {{ class.colour }}">
+                    <span class="row-text">
+                        <strong>{{ class.name }}</strong>
+                        <span>{{ class.teacher_name }}</span>
+                    </span>
+                    {% if class.rank %}
+                        <span class="row-side">{{ class.rank | ordinal }} of {{ class.students }}</span>
+                    {% endif %}
+                </a>
+            {% else %}
+                <p>You haven't joined a class yet. Ask your teacher for the class code.</p>
+            {% endfor %}
+        </div>
     </section>
 
-    <div class="dashboard-grid">
-        <section class="panel" id="assignments">
-            <h2>My assignments</h2>
-            {% if upcoming %}
-                <table class="activity">
-                    <tr><th>Assignment</th><th>Due</th><th>Score</th></tr>
-                    {% for assignment in upcoming %}
-                        <tr>
-                            <td>
-                                <a href="{{ url_for('class_assignment', class_id=assignment.class_id, assignment_id=assignment.id) }}">{{ assignment.title }}</a>
-                                <br><span class="muted">{{ assignment.class_name }}</span>
-                            </td>
-                            <td>{{ assignment.due_at.strftime("%d %b %H:%M") }}</td>
-                            <td>{{ percent(assignment.score, assignment.total_tests) }}%</td>
-                        </tr>
+    <section class="pack">
+        <div class="pack-header">
+            <h2>To do</h2>
+        </div>
+        <div class="row-list">
+            {% for assignment in todo %}
+                <details class="todo" style="--line: {{ assignment.class.colour }}">
+                    <summary class="row">
+                        <span class="row-text">
+                            <strong>{{ assignment.title }}</strong>
+                            <span>{{ assignment.class.name }}, <span class="{{ 'late' if assignment.due_soon }}">{{ assignment.due }}</span></span>
+                        </span>
+                        <span class="row-side">{{ assignment.left | length }} {{ "problem" if assignment.left | length == 1 else "problems" }} left</span>
+                    </summary>
+                    {% for problem in assignment.left %}
+                        <a class="todo-problem" href="{{ url_for('problem', problem_id=problem.id, assignment=assignment.id) }}">
+                            <span>{{ problem.title }}</span>
+                            <span class="muted">{{ problem.score }}/{{ problem.total_tests }} tests</span>
+                        </a>
                     {% endfor %}
-                </table>
+                </details>
             {% else %}
-                <p>No assignments due</p>
-            {% endif %}
-        </section>
-
-        <section class="panel" id="progress">
-            <h2>My progress</h2>
-            <p class="stat-row">
-                <span><strong>{{ stats.points }}</strong> points</span>
-                <span><strong>{{ stats.solved }}</strong> of {{ total_problems }} solved</span>
-                <span><strong>{{ stats.streak }}</strong> day streak</span>
-            </p>
-            <p>Best streak: {{ stats.best_streak }} {{ "day" if stats.best_streak == 1 else "days" }}. Solve a problem each day to keep your streak going.</p>
-        </section>
-    </div>
-
+                <p>Nothing left to do</p>
+            {% endfor %}
+        </div>
+    </section>
 {% endblock %}

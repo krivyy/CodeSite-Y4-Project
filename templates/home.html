@@ -1,33 +1,68 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>CodeSite</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
-<body>
+{% extends "base.html" %}
 
-    <header>
-        <h2>Code<span>Site</span></h2>
-        <nav>
-            <a href="{{ url_for('login') }}">Login</a>
-            <a href="{{ url_for('signup') }}">Sign Up</a>
-        </nav>
-    </header>
+{% block title %}Home{% endblock %}
 
-    <main>
-        <h1>Build Your Coding Skills</h1>
-
-        <p>
-            CodeSite is a simple platform where students can practise
-            programming, solve coding problems and check their solutions.
-            Teachers can also use the website to give students coding assignments
-        </p>
-        <div class="home-buttons">
-            <a href="{{ url_for('signup') }}">Get Started</a>
-            <a href="{{ url_for('login') }}">Login</a>
+{% block main %}
+    <div class="home-top">
+        <div>
+            <h1>Learn to code by solving problems</h1>
+            <p>For programming students and their teachers.</p>
+            <div class="home-buttons">
+                <a class="submit-button" href="{{ url_for('signup') }}">Sign up</a>
+                <a class="theme-button" href="{{ url_for('login') }}">Login</a>
+            </div>
         </div>
-    </main>
 
-</body>
-</html>
+        <section class="panel">
+            <h2>What is CodeSite?</h2>
+            <p>
+                CodeSite is a website where students practise programming and teachers set
+                and mark coding work, all in one place.
+            </p>
+            <p>
+                Every problem comes with a set of tests. You write your code in the browser,
+                CodeSite runs it, and you see your score straight away.
+            </p>
+            <p>
+                You can practise on your own, or join a class to get assignments, due dates
+                and a leaderboard.
+            </p>
+        </section>
+    </div>
+
+    <div class="dashboard-grid">
+        <section class="pack">
+            <div class="pack-header">
+                <h2>For students</h2>
+            </div>
+            <div class="row-list">
+                <div class="row" style="--line: #315fba">
+                    <span class="row-text"><strong>Join your class</strong><span>Type the code your teacher gives you.</span></span>
+                </div>
+                <div class="row" style="--line: #315fba">
+                    <span class="row-text"><strong>See what's due</strong><span>Your week is on one page, with your score so far.</span></span>
+                </div>
+                <div class="row" style="--line: #315fba">
+                    <span class="row-text"><strong>Keep your streak</strong><span>Solve a problem each day and move up the leaderboard.</span></span>
+                </div>
+            </div>
+        </section>
+
+        <section class="pack">
+            <div class="pack-header">
+                <h2>For teachers</h2>
+            </div>
+            <div class="row-list">
+                <div class="row" style="--line: #23775b">
+                    <span class="row-text"><strong>Set an assignment</strong><span>Tick the problems you want and pick a due date.</span></span>
+                </div>
+                <div class="row" style="--line: #23775b">
+                    <span class="row-text"><strong>Skip the marking</strong><span>Every submission is tested and scored for you.</span></span>
+                </div>
+                <div class="row" style="--line: #23775b">
+                    <span class="row-text"><strong>Spot who needs help</strong><span>See which students haven't started yet.</span></span>
+                </div>
+            </div>
+        </section>
+    </div>
+{% endblock %}

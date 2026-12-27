@@ -3,26 +3,65 @@
 {% block title %}Dashboard{% endblock %}
 
 {% block main %}
-    <h1>Dashboard</h1>
-    <section class="panel recent-panel" id="classes">
-        <h2>My classes</h2>
-        {% if my_classes %}
-            <div class="class-grid">
-                {% for class in my_classes %}
-                    <a class="class-card" href="{{ url_for('class_stream', class_id=class.id) }}">
-                        <h3>{{ class.name }}</h3>
-                        <p>{{ class.students }} students</p>
-                    </a>
-                {% endfor %}
-            </div>
-        {% else %}
-            <p>You haven't created a class yet</p>
-        {% endif %}
-        <form action="{{ url_for('create_class') }}" method="POST" class="inline-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="text" name="name" placeholder="Class name" maxlength="100" required>
-            <button type="submit">Create class</button>
-        </form>
+    <div class="dashboard-top">
+        <h1>Dashboard</h1>
+        <div class="dashboard-stats">
+            <span><strong>{{ total_students }}</strong> {{ "student" if total_students == 1 else "students" }}</span>
+            <span><strong>{{ my_classes | length }}</strong> {{ "class" if my_classes | length == 1 else "classes" }}</span>
+        </div>
+    </div>
+
+    {% include "schedule.html" %}
+
+    <section class="pack">
+        <div class="pack-header">
+            <h2>Classes</h2>
+            <form action="{{ url_for('create_class') }}" method="POST" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="text" name="name" placeholder="Class name" maxlength="100" required>
+                <button type="submit">Create class</button>
+            </form>
+        </div>
+        <div class="row-list">
+            {% for class in my_classes %}
+                {% set count = class.students | length %}
+                <a class="row" href="{{ url_for('class_stream', class_id=class.id) }}" style="--line: {{ class.colour }}">
+                    <span class="row-text">
+                        <strong>{{ class.name }}</strong>
+                        <span>
+                            {{ count }} {{ "student" if count == 1 else "students" }},
+                            {% if class.open %}{{ class.open }} open {{ "assignment" if class.open == 1 else "assignments" }}{% else %}nothing open{% endif %}
+                        </span>
+                    </span>
+                    {% if class.open and count %}
+                        <span class="row-side">
+                            {{ class.finished }}/{{ count * class.open }} finished
+                            <strong>{{ percent(class.finished, count * class.open) }}%</strong>
+                        </span>
+                    {% endif %}
+                </a>
+            {% else %}
+                <p>You haven't created a class yet</p>
+            {% endfor %}
+        </div>
     </section>
 
+    <section class="pack">
+        <div class="pack-header">
+            <h2>Not started yet</h2>
+        </div>
+        <div class="row-list">
+            {% for item in not_started %}
+                <a class="row" href="{{ url_for('class_assignment', class_id=item.assignment.class.id, assignment_id=item.assignment.id) }}" style="--line: {{ item.assignment.class.colour }}">
+                    <span class="row-text">
+                        <strong>{{ item.assignment.title }}</strong>
+                        <span>{{ item.names[:3] | join(", ") }}{% if item.names | length > 3 %} and {{ item.names | length - 3 }} more{% endif %}</span>
+                    </span>
+                    <span class="row-side">{{ item.names | length }} {{ "student" if item.names | length == 1 else "students" }}</span>
+                </a>
+            {% else %}
+                <p>Nobody is behind on an open assignment</p>
+            {% endfor %}
+        </div>
+    </section>
 {% endblock %}

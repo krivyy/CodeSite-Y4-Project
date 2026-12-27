@@ -1,50 +1,36 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>Sign Up</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
-<body>
+{% extends "base.html" %}
 
-    <header>
-        <h2>Code<span>Site</span></h2>
-        <nav>
-            <a href="/">Home</a>
-            <a href="/login">Login</a>
-        </nav>
-    </header>
+{% block title %}Sign up{% endblock %}
 
-    <main>
-        <h1>Create an Account</h1>
+{% block main_class %}account{% endblock %}
+
+{% block main %}
+    <h1>Create an account</h1>
+
+    <form method="POST" action="{{ url_for('signup_post') }}" class="panel account-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
         {% if error %}
             <p class="error">{{ error }}</p>
         {% endif %}
 
-        <form method="POST" action="/signup">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label for="name">Full Name</label>
-            <input type="text" id="name" name="name" maxlength="100" required>
+        <span>I am a</span>
+        <div class="role-choice">
+            <label><input type="radio" name="role" value="student" {{ "checked" if request.form.role != "teacher" }}> Student</label>
+            <label><input type="radio" name="role" value="teacher" {{ "checked" if request.form.role == "teacher" }}> Teacher</label>
+        </div>
 
-            <label for="email">Email</label>
-            <input type="email" id="email" name="email" maxlength="255" required>
+        <label for="name">Full name</label>
+        <input type="text" id="name" name="name" maxlength="100" value="{{ request.form.name }}" autocomplete="name" required>
 
-            <label for="password">Password</label>
-            <input type="password" id="password" name="password"
-                   minlength="12" maxlength="128" required>
-            
-            <label for="role">Account Type</label>
-            <select id="role" name="role" required>
-                <option value="student">Student</option>
-                <option value="teacher">Teacher</option>
-            </select>
+        <label for="email">Email</label>
+        <input type="email" id="email" name="email" maxlength="255" value="{{ request.form.email }}" autocomplete="email" required>
 
-            <button type="submit">Sign Up</button>
-        </form>
+        <label for="password">Password <span class="muted">at least 12 characters</span></label>
+        <input type="password" id="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required>
 
-        <p>Already have an account? <a href="/login">Login here</a></p>
-    </main>
+        <button type="submit" class="submit-button">Sign up</button>
+    </form>
 
-</body>
-</html>
+    <p>Already have an account? <a href="{{ url_for('login') }}">Login</a></p>
+{% endblock %}

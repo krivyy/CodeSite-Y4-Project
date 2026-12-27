@@ -7,7 +7,7 @@ from run import run_tests
 import os
 from flask_wtf.csrf import CSRFProtect
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 app = Flask(__name__)
 app.secret_key = os.environ["SECRET_KEY"]
@@ -130,11 +130,84 @@ def dashboard():
     return student_dashboard()
 
 
+CLASS_COLOURS = ["#315fba", "#23775b", "#a03c4e", "#6b4fa0", "#7a5a1e", "#2b6f86"]
+
+
+def add_colours(my_classes):
+    # Oldest first, so colours stay the same
+    class_ids = sorted(class_row["id"] for class_row in my_classes)
+
+    for class_row in my_classes:
+        number = class_ids.index(class_row["id"])
+        class_row["colour"] = CLASS_COLOURS[number % len(CLASS_COLOURS)]
+
+
+def get_week():
+    today = date.today()
+    monday = today - timedelta(days=today.weekday())
+    sunday = monday + timedelta(days=6)
+    days = [monday + timedelta(days=number) for number in range(7)]
+
+    if monday.month == sunday.month:
+        title = f"{monday.day} to {sunday.day} {sunday:%B}"
+    else:
+        title = f"{monday.day} {monday:%B} to {sunday.day} {sunday:%B}"
+
+    return {"today": today, "days": days, "title": title}
+
+
+def week_columns(week, first_day, last_day):
+    # Grid columns for a bar, None if not this week
+    monday = week["days"][0]
+    sunday = week["days"][6]
+
+    if last_day < monday or first_day > sunday:
+        return None
+
+    start = (max(first_day, monday) - monday).days + 1
+    end = (min(last_day, sunday) - monday).days + 2
+    return f"{start} / {end}"
+
+
+def due_text(due_at, week):
+    days_left = (due_at.date() - week["today"]).days
+
+    if days_left == 0:
+        return f"due today {due_at:%H:%M}"
+
+    if days_left == 1:
+        return f"due tomorrow {due_at:%H:%M}"
+
+    if 1 < days_left < 7:
+        return f"due {due_at:%A}"
+
+    return f"due {due_at.day} {due_at:%b}"
+
+
+def get_dashboard_assignments(my_classes, week):
+    # All assignments, soonest first
+    all_assignments = []
+    for class_row in my_classes:
+        assignments, best = get_assignments(class_row["id"])
+        for assignment in assignments:
+            due_day = assignment["due_at"].date()
+            start_day = min(assignment["created_at"].date(), due_day)
+            assignment["class"] = class_row
+            assignment["best"] = best
+            assignment["due"] = due_text(assignment["due_at"], week)
+            assignment["due_soon"] = (due_day - week["today"]).days <= 1
+            assignment["columns"] = week_columns(week, start_day, due_day)
+            all_assignments.append(assignment)
+
+    all_assignments.sort(key=lambda assignment: assignment["due_at"])
+    return all_assignments
+
+
 def student_dashboard(error=None):
     with UseDatabase(db_config) as cursor:
         cursor.execute(
             """
-            SELECT classes.id, classes.name, users.name AS teacher_name
+            SELECT classes.id, classes.name, classes.show_leaderboard, users.name AS teacher_name
             FROM class_members
             JOIN classes ON classes.id = class_members.class_id
             JOIN users ON users.id = classes.teacher_id
@@ -144,52 +217,125 @@ def student_dashboard(error=None):
             (session["user_id"],)
         )
         my_classes = rows_as_dicts(cursor)
- 
+
         cursor.execute("SELECT COUNT(*) FROM problems")
         total_problems = cursor.fetchall()[0][0]
- 
- 
-    # Assignments that are still open, from every class, soonest first
-    upcoming = []
+
+    week = get_week()
+    stats = get_stats([session["user_id"]])[session["user_id"]]
+    add_colours(my_classes)
+
     for class_row in my_classes:
-        assignments, best = get_assignments(class_row["id"])
-        for assignment in assignments:
-            if not assignment["is_closed"]:
-                add_student_mark(assignment, best, session["user_id"])
-                assignment["class_id"] = class_row["id"]
-                assignment["class_name"] = class_row["name"]
-                upcoming.append(assignment)
-    upcoming.sort(key=lambda assignment: assignment["due_at"])
+        if class_row["show_leaderboard"] and stats["points"]:
+            students = get_leaderboard(class_row["id"])
+            class_row["students"] = len(students)
+            for student in students:
+                if student["id"] == session["user_id"]:
+                    class_row["rank"] = student["rank"]
+
+    assignments = get_dashboard_assignments(my_classes, week)
+    todo = []
+    for assignment in assignments:
+        add_student_mark(assignment, assignment["best"], session["user_id"])
+        assignment["percent"] = percent(assignment["score"], assignment["total_tests"])
+
+        progress = f"{assignment['score']}/{assignment['total_tests']} tests"
+        if assignment["status"] == "Complete":
+            assignment["summary"] = progress + ", done"
+        elif assignment["is_closed"]:
+            assignment["summary"] = progress + ", closed"
+        elif assignment["status"] == "Not started":
+            assignment["summary"] = "Not started, " + assignment["due"]
+        else:
+            assignment["summary"] = progress + ", " + assignment["due"]
+
+        if not assignment["is_closed"]:
+            for problem in assignment["problems"]:
+                problem["score"] = assignment["best"].get((assignment["id"], session["user_id"], problem["id"]), 0)
+
+            assignment["left"] = [p for p in assignment["problems"] if p["score"] < p["total_tests"]]
+            if assignment["left"]:
+                todo.append(assignment)
+
+    streak_columns = None
+    if stats["streak"]:
+        first_day = stats["last_solved"] - timedelta(days=stats["streak"] - 1)
+        streak_columns = week_columns(week, first_day, stats["last_solved"])
 
     return render_template(
         "student_dashboard.html",
         error=error,
         my_classes=my_classes,
-        upcoming=upcoming,
+        week=week,
+        schedule=[assignment for assignment in assignments if assignment["columns"]],
+        streak_columns=streak_columns,
+        todo=todo,
         total_problems=total_problems,
-        stats=get_stats([session["user_id"]])[session["user_id"]]
+        stats=stats
     )
- 
- 
+
+
 def teacher_dashboard():
     with UseDatabase(db_config) as cursor:
         cursor.execute(
-            """
-            SELECT classes.id, classes.name, classes.join_code,
-                   COUNT(class_members.student_id) AS students
-            FROM classes
-            LEFT JOIN class_members ON class_members.class_id = classes.id
-            WHERE classes.teacher_id = %s
-            GROUP BY classes.id
-            ORDER BY classes.name
-            """,
+            "SELECT id, name FROM classes WHERE teacher_id = %s ORDER BY name",
             (session["user_id"],)
         )
         my_classes = rows_as_dicts(cursor)
- 
-    return render_template("teacher_dashboard.html", my_classes=my_classes)
- 
- 
+
+        cursor.execute(
+            """
+            SELECT COUNT(DISTINCT class_members.student_id)
+            FROM class_members
+            JOIN classes ON classes.id = class_members.class_id
+            WHERE classes.teacher_id = %s
+            """,
+            (session["user_id"],)
+        )
+        total_students = cursor.fetchall()[0][0]
+
+    week = get_week()
+    add_colours(my_classes)
+
+    for class_row in my_classes:
+        class_row["students"] = get_students(class_row["id"])
+        class_row["open"] = 0
+        class_row["finished"] = 0
+
+    assignments = get_dashboard_assignments(my_classes, week)
+    not_started = []
+    for assignment in assignments:
+        class_row = assignment["class"]
+        students = class_row["students"]
+        add_completed(assignment, assignment["best"], students)
+        assignment["percent"] = percent(assignment["completed"], len(students))
+
+        progress = f"{assignment['completed']}/{len(students)} finished"
+        if assignment["is_closed"]:
+            assignment["summary"] = progress + ", closed"
+        else:
+            assignment["summary"] = progress + ", " + assignment["due"]
+            class_row["open"] += 1
+            class_row["finished"] += assignment["completed"]
+
+            names = []
+            for student in students:
+                if not has_started(assignment, assignment["best"], student["id"]):
+                    names.append(student["name"])
+
+            if names:
+                not_started.append({"assignment": assignment, "names": names})
+
+    return render_template(
+        "teacher_dashboard.html",
+        my_classes=my_classes,
+        week=week,
+        schedule=[assignment for assignment in assignments if assignment["columns"]],
+        not_started=not_started,
+        total_students=total_students
+    )
+
+
 # Classes
 JOIN_CODE_CHARACTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
  
@@ -335,7 +481,7 @@ def get_assignments(class_id):
     with UseDatabase(db_config) as cursor:
         cursor.execute(
             """
-            SELECT id, title, due_at, NOW() > due_at AS is_closed
+            SELECT id, title, due_at, created_at, NOW() > due_at AS is_closed
             FROM assignments
             WHERE class_id = %s
             ORDER BY due_at
@@ -391,6 +537,18 @@ def get_score(assignment, best, student_id):
     return sum(best.get((assignment["id"], student_id, p["id"]), 0) for p in assignment["problems"])
 
 
+def has_started(assignment, best, student_id):
+    return any((assignment["id"], student_id, p["id"]) in best for p in assignment["problems"])
+
+
+def add_completed(assignment, best, students):
+    # Students with full marks
+    assignment["completed"] = sum(
+        1 for student in students
+        if assignment["total_tests"] and get_score(assignment, best, student["id"]) == assignment["total_tests"]
+    )
+
+
 def add_student_mark(assignment, best, student_id):
     score = get_score(assignment, best, student_id)
     assignment["score"] = score
@@ -399,7 +557,7 @@ def add_student_mark(assignment, best, student_id):
         assignment["status"] = "Complete"
     elif assignment["is_closed"]:
         assignment["status"] = "Closed"
-    elif score > 0:
+    elif has_started(assignment, best, student_id):
         assignment["status"] = "In progress"
     else:
         assignment["status"] = "Not started"
@@ -435,10 +593,7 @@ def class_classwork(class_id):
     if is_teacher:
         students = get_students(class_id)
         for assignment in assignments:
-            assignment["completed"] = sum(
-                1 for student in students
-                if assignment["total_tests"] and get_score(assignment, best, student["id"]) == assignment["total_tests"]
-            )
+            add_completed(assignment, best, students)
             assignment["students"] = len(students)
     else:
         for assignment in assignments:
@@ -654,7 +809,7 @@ POINTS = {"Easy": 10, "Medium": 20, "Hard": 30}
 
 def get_stats(user_ids):
     # Points count each problem once. Streak = days in a row with an Accepted.
-    stats = {user_id: {"points": 0, "solved": 0, "streak": 0, "best_streak": 0} for user_id in user_ids}
+    stats = {user_id: {"points": 0, "solved": 0, "streak": 0} for user_id in user_ids}
     if not user_ids:
         return stats
 
@@ -693,24 +848,16 @@ def get_stats(user_ids):
         previous = last.get(user_id)
         run = run + 1 if previous and (day - previous).days == 1 else 1
         last[user_id] = day
-        stats[user_id]["best_streak"] = max(stats[user_id]["best_streak"], run)
         # Still going if solved today or yesterday
         if (today - day).days <= 1:
             stats[user_id]["streak"] = run
+            stats[user_id]["last_solved"] = day
 
     return stats
 
 
 # Leaderboard tab
-@app.get("/class/<int:class_id>/leaderboard")
-def class_leaderboard(class_id):
-    if "user_id" not in session:
-        return redirect("/login")
-
-    class_info, is_teacher = get_class(class_id)
-    if not class_info or not (is_teacher or class_info["show_leaderboard"]):
-        abort(404, "Class not found.")
-
+def get_leaderboard(class_id):
     students = get_students(class_id)
     stats = get_stats([student["id"] for student in students])
 
@@ -725,6 +872,20 @@ def class_leaderboard(class_id):
             student["rank"] = students[position - 2]["rank"]
         else:
             student["rank"] = position
+
+    return students
+
+
+@app.get("/class/<int:class_id>/leaderboard")
+def class_leaderboard(class_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    class_info, is_teacher = get_class(class_id)
+    if not class_info or not (is_teacher or class_info["show_leaderboard"]):
+        abort(404, "Class not found.")
+
+    students = get_leaderboard(class_id)
 
     return render_template(
         "class_leaderboard.html",
@@ -813,6 +974,20 @@ def percent(passed, total):
 
 
 app.jinja_env.globals["percent"] = percent
+
+
+def ordinal(number):
+    # 1 -> 1st, 2 -> 2nd
+    endings = {1: "st", 2: "nd", 3: "rd"}
+
+    if number % 100 in (11, 12, 13):
+        return f"{number}th"
+
+    return f"{number}{endings.get(number % 10, 'th')}"
+
+
+app.jinja_env.filters["ordinal"] = ordinal
+
 
 # Show values the way Python writes them: True, 'hello', [1, 2]
 app.jinja_env.filters["py"] = repr

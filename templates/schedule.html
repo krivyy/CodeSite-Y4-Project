@@ -1,0 +1,41 @@
+<section class="pack">
+    <div class="pack-header">
+        <div>
+            <h2>This week</h2>
+            <p>{{ week.title }}</p>
+        </div>
+    </div>
+
+    <div class="schedule">
+        <div class="schedule-inner">
+            <div class="week-row week-days">
+                {% for day in week.days %}
+                    <div class="{{ 'today' if day == week.today }}">
+                        {{ day.strftime("%a") }} <strong>{{ day.day }}</strong>{{ " today" if day == week.today }}
+                    </div>
+                {% endfor %}
+            </div>
+
+            <div class="week-bars">
+                <div class="today-column" style="left: calc(100% / 7 * {{ week.today.weekday() }})"></div>
+                {% for assignment in schedule %}
+                    <div class="week-row">
+                        <a class="week-bar" href="{{ url_for('class_assignment', class_id=assignment.class.id, assignment_id=assignment.id) }}"
+                           style="grid-column: {{ assignment.columns }}; background: {{ assignment.class.colour }}">
+                            <span class="week-bar-fill" style="width: {{ assignment.percent }}%"></span>
+                            <strong>{{ assignment.title }}</strong>
+                            <span>{{ assignment.summary }}</span>
+                        </a>
+                    </div>
+                {% else %}
+                    <p>No assignments this week</p>
+                {% endfor %}
+                {% if streak_columns %}
+                    <div class="week-row">
+                        <div class="streak-bar" style="grid-column: {{ streak_columns }}">{{ stats.streak }} day streak</div>
+                    </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</section>

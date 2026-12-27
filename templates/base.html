@@ -13,7 +13,7 @@
 
 <body>
     <nav class="navbar">
-        <h2>Code<span>Site</span></h2>
+        <h2><a href="{{ url_for('dashboard') if session.user_id else url_for('home') }}">Code<span>Site</span></a></h2>
         {% if session.user_id %}
         <div class="nav-links">
             <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">Dashboard</a>
@@ -30,8 +30,10 @@
             </form>
         </div>
         {% else %}
-        <div class="nav-links">
-            <a href="{{ url_for('login') }}">Login</a>
+        <div class="nav-user">
+            <button class="theme-button" id="theme-toggle" type="button">Dark mode</button>
+            <a class="theme-button" href="{{ url_for('login') }}">Login</a>
+            <a class="logout-button" href="{{ url_for('signup') }}">Sign up</a>
         </div>
         {% endif %}
     </nav>
