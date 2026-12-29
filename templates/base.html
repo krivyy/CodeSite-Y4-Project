@@ -17,7 +17,7 @@
         {% if session.user_id %}
         <div class="nav-links">
             <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">Dashboard</a>
-            <a href="{{ url_for('problems') }}" class="{{ 'active' if request.endpoint in ['problems', 'problem', 'submit'] }}">Problems</a>
+            <a href="{{ url_for('problems') }}" class="{{ 'active' if request.endpoint in ['problems', 'problem', 'submit', 'new_problem', 'create_problem', 'edit_problem', 'edit_problem_post'] }}">Problems</a>
         </div>
 
         <div class="nav-user">

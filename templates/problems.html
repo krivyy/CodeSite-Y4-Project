@@ -5,6 +5,36 @@
 {% block main %}
     <h1>Programming Problems</h1>
     <p>Choose a problem to practise your programming skills.</p>
+    {% if session.role == "teacher" %}
+        <section class="pack">
+            <div class="pack-header">
+                <div>
+                    <h2>My problems</h2>
+                    <p>Only your classes can see these, once you add them to an assignment.</p>
+                </div>
+                <a class="submit-button" href="{{ url_for('new_problem') }}">New problem</a>
+            </div>
+
+            <div class="dashboard-grid">
+                {% for problem in my_problems %}
+                    <div class="panel problem-card">
+                        <div class="problem-info">
+                            <h3>{{ problem.title }}</h3>
+                            <p>Difficulty: {{ problem.difficulty }}</p>
+                            <a class="back-link" href="{{ url_for('problem', problem_id=problem.id) }}">View problem &rarr;</a>
+                            <a class="back-link edit-link" href="{{ url_for('edit_problem', problem_id=problem.id) }}">Edit</a>
+                        </div>
+                        <div class="problem-score">
+                            <strong>{{ problem.total_tests }}</strong>
+                            <span>test{{ "s" if problem.total_tests != 1 }}</span>
+                        </div>
+                    </div>
+                {% else %}
+                    <p>You haven't made any problems yet.</p>
+                {% endfor %}
+            </div>
+        </section>
+    {% endif %}
     {% for pack in packs %}
         <section class="pack">
             <div class="pack-header">

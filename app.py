@@ -2,6 +2,7 @@ from flask import Flask, render_template, request, redirect, session, abort
 from DBcm import UseDatabase
 from werkzeug.security import generate_password_hash, check_password_hash
 import re
+import ast
 import json
 from run import run_tests
 import os
@@ -218,7 +219,15 @@ def student_dashboard(error=None):
         )
         my_classes = rows_as_dicts(cursor)
 
-        cursor.execute("SELECT COUNT(*) FROM problems")
+        # Built-in problems, plus any teacher ones this student tried
+        cursor.execute(
+            """
+            SELECT COUNT(*) FROM problems
+            WHERE teacher_id IS NULL
+               OR id IN (SELECT problem_id FROM submissions WHERE user_id = %s)
+            """,
+            (session["user_id"],)
+        )
         total_problems = cursor.fetchall()[0][0]
 
     week = get_week()
@@ -569,11 +578,16 @@ def get_packs():
         cursor.execute("SELECT id, name FROM problem_packs ORDER BY position, id")
         packs = rows_as_dicts(cursor)
 
-        cursor.execute("SELECT id, title, difficulty, pack_id FROM problems ORDER BY id")
+        cursor.execute("SELECT id, title, difficulty, pack_id, teacher_id FROM problems ORDER BY id")
         problems = rows_as_dicts(cursor)
 
     for pack in packs:
         pack["problems"] = [p for p in problems if p["pack_id"] == pack["id"]]
+
+    # The teacher's own problems go first
+    my_problems = [p for p in problems if p["teacher_id"] == session["user_id"]]
+    if my_problems:
+        packs.insert(0, {"name": "My problems", "problems": my_problems})
 
     return packs
 
@@ -679,7 +693,11 @@ def read_assignment_form(new):
         due_at = None
 
     with UseDatabase(db_config) as cursor:
-        cursor.execute("SELECT id FROM problems")
+        # Built-in problems or the teacher's own
+        cursor.execute(
+            "SELECT id FROM problems WHERE teacher_id IS NULL OR teacher_id = %s",
+            (session["user_id"],)
+        )
         problem_ids &= {row[0] for row in cursor.fetchall()}
 
     if not title or len(title) > 100:
@@ -1045,7 +1063,9 @@ def problems():
         pack["best_score"] = sum(p["best_score"] for p in pack["problems"])
         pack["total_tests"] = sum(p["total_tests"] for p in pack["problems"])
 
-    return render_template("problems.html", packs=packs)
+    my_problems = [p for p in problems if p["teacher_id"] == session["user_id"]]
+
+    return render_template("problems.html", packs=packs, my_problems=my_problems)
 
 
 def get_problem(problem_id):
@@ -1053,10 +1073,29 @@ def get_problem(problem_id):
         cursor.execute("SELECT * FROM problems WHERE id = %s", (problem_id,))
         rows = rows_as_dicts(cursor)
 
-    if not rows:
+    if not rows or not can_open(rows[0]):
         abort(404, "Problem not found.")
 
     return rows[0]
+
+
+def can_open(problem):
+    if problem["teacher_id"] in (None, session["user_id"]):
+        return True
+
+    # Another teacher's problem: only students who were assigned it
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            """
+            SELECT assignments.id
+            FROM assignments
+            JOIN assignment_problems ON assignment_problems.assignment_id = assignments.id
+            JOIN class_members ON class_members.class_id = assignments.class_id
+            WHERE assignment_problems.problem_id = %s AND class_members.student_id = %s
+            """,
+            (problem["id"], session["user_id"])
+        )
+        return len(cursor.fetchall()) > 0
 
 
 def get_assignment_context(problem_id):
@@ -1104,6 +1143,275 @@ def problem(problem_id):
         return redirect("/login")
 
     return show_problem(get_problem(problem_id))
+
+
+# Teacher problems
+def get_my_problem(problem_id):
+    problem = get_problem(problem_id)
+    if problem["teacher_id"] != session["user_id"]:
+        abort(404, "Problem not found.")
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            "SELECT COUNT(*) FROM submissions WHERE problem_id = %s AND user_id != %s",
+            (problem_id, session["user_id"])
+        )
+        # New tests would break the marks students already have
+        problem["locked"] = cursor.fetchall()[0][0] > 0
+
+        cursor.execute("SELECT COUNT(*) FROM assignment_problems WHERE problem_id = %s", (problem_id,))
+        problem["assigned"] = cursor.fetchall()[0][0] > 0
+
+    return problem
+
+
+def test_lines(tests, is_hidden):
+    # Saved tests back to one line each
+    lines = []
+    for test in tests:
+        if test["is_hidden"] == is_hidden:
+            lines.append(", ".join(repr(arg) for arg in test["args"]))
+
+    return "\n".join(lines)
+
+
+def show_problem_form(problem=None, details=None, tests=None, error=None):
+    form = {"difficulty": "Easy"}
+
+    if problem:
+        saved_tests = get_test_cases(problem["id"])
+        form.update(problem)
+        form["examples"] = test_lines(saved_tests, False)
+        form["hidden"] = test_lines(saved_tests, True)
+
+    # Keep what the teacher typed
+    form.update(request.form.to_dict())
+
+    return render_template(
+        "problem_create.html",
+        problem=problem,
+        form=form,
+        details=details,
+        tests=tests,
+        error=error
+    )
+
+
+def read_solution(solution):
+    # Function name and inputs, e.g. "add" and "a, b"
+    try:
+        lines = ast.parse(solution).body
+    except SyntaxError as e:
+        return None, None, f"Your solution has a SyntaxError on line {e.lineno}: {e.msg}"
+
+    functions = [line for line in lines if isinstance(line, ast.FunctionDef)]
+    if not functions:
+        return None, None, "Your solution needs a function, like def add(a, b):"
+
+    # Helper functions come first, so use the last one
+    function = functions[-1]
+    for arg in function.args.args:
+        arg.annotation = None
+
+    return function.name, ast.unparse(function.args), None
+
+
+def read_tests():
+    # One test per line, e.g. "hello", 3
+    tests = []
+    for box in ["examples", "hidden"]:
+        for line in request.form.get(box, "").splitlines():
+            if not line.strip():
+                continue
+
+            try:
+                args = ast.literal_eval(f"[{line}]")
+                # Tests are saved as JSON, so tuples turn into lists
+                args = json.loads(json.dumps(args, allow_nan=False))
+            except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                return [], f"Can't read this test: {line.strip()[:100]} (text needs quotes, like \"hello\")."
+
+            tests.append({"args": args, "expected": None, "is_hidden": box == "hidden"})
+
+    if all(test["is_hidden"] for test in tests):
+        return [], "Please add at least one example test."
+
+    return tests, None
+
+
+def read_problem_form(locked=False):
+    # Checks the form, then runs the solution to get the answers
+    details = {
+        "title": request.form.get("title", "").strip(),
+        "difficulty": request.form.get("difficulty"),
+        "description": request.form.get("description", "").strip(),
+        "solution": request.form.get("solution", "").strip()
+    }
+
+    if not details["title"] or len(details["title"]) > 100:
+        return details, [], "Please give the problem a title (up to 100 characters)."
+
+    if details["difficulty"] not in POINTS:
+        return details, [], "Please pick a difficulty."
+
+    if not details["description"]:
+        return details, [], "Please describe the problem."
+
+    if locked:
+        return details, [], None
+
+    if len(details["solution"]) > 2000:
+        return details, [], "Your solution is too long (2000 characters at most)."
+
+    name, params, error = read_solution(details["solution"])
+    if error:
+        return details, [], error
+
+    details["function_name"] = name
+    details["starter_code"] = f"def {name}({params}):\n    pass"
+
+    if params:
+        tests, error = read_tests()
+        if error:
+            return details, [], error
+    else:
+        # No inputs, so one test is enough
+        tests = [{"args": [], "expected": None, "is_hidden": False}]
+
+    passed, failed, status, results, error = run_tests(details["solution"], name, tests)
+
+    if status == "Judge Unavailable":
+        return details, [], "The judge is unavailable right now. Please try again in a minute."
+
+    if status == "Time Limit Exceeded":
+        return details, [], "Your solution took too long to run."
+
+    if status != "Completed":
+        return details, [], f"Your solution crashed. {error or ''}"
+
+    for test, result in zip(tests, results):
+        test["expected"] = result["got"]
+        test["error"] = result["error"]
+        try:
+            json.dumps(result["got"], allow_nan=False)
+        except ValueError:
+            test["error"] = "The answer can't be infinity or NaN."
+
+    if any(test["error"] for test in tests):
+        error = "Your solution failed on a test. Fix it or change the test."
+    elif all(test["expected"] is None for test in tests):
+        error = "Your solution returned nothing. Use return instead of print."
+
+    return details, tests, error
+
+
+def save_tests(cursor, problem_id, tests):
+    cursor.executemany(
+        "INSERT INTO test_cases (problem_id, args, expected, is_hidden) VALUES (%s, %s, %s, %s)",
+        [
+            (problem_id, json.dumps(test["args"]), json.dumps(test["expected"]), test["is_hidden"])
+            for test in tests
+        ]
+    )
+
+
+@app.get("/problems/new")
+def new_problem():
+    if session.get("role") != "teacher":
+        return redirect("/login")
+
+    return show_problem_form()
+
+
+@app.post("/problems/new")
+def create_problem():
+    if session.get("role") != "teacher":
+        return redirect("/login")
+
+    details, tests, error = read_problem_form()
+    if error or request.form.get("action") != "save":
+        return show_problem_form(None, details, tests, error)
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            """
+            INSERT INTO problems
+            (title, difficulty, description, solution, function_name, starter_code, teacher_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                details["title"],
+                details["difficulty"],
+                details["description"],
+                details["solution"],
+                details["function_name"],
+                details["starter_code"],
+                session["user_id"]
+            )
+        )
+        save_tests(cursor, cursor.lastrowid, tests)
+
+    return redirect("/problems")
+
+
+@app.get("/problem/<int:problem_id>/edit")
+def edit_problem(problem_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    return show_problem_form(get_my_problem(problem_id))
+
+
+@app.post("/problem/<int:problem_id>/edit")
+def edit_problem_post(problem_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    problem = get_my_problem(problem_id)
+    details, tests, error = read_problem_form(problem["locked"])
+    if error or request.form.get("action") != "save":
+        return show_problem_form(problem, details, tests, error)
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            "UPDATE problems SET title = %s, difficulty = %s, description = %s WHERE id = %s",
+            (details["title"], details["difficulty"], details["description"], problem_id)
+        )
+
+        if not problem["locked"]:
+            cursor.execute(
+                "UPDATE problems SET solution = %s, function_name = %s, starter_code = %s WHERE id = %s",
+                (details["solution"], details["function_name"], details["starter_code"], problem_id)
+            )
+            # Replace the tests, and the teacher's own tries at the old ones
+            cursor.execute("DELETE FROM test_cases WHERE problem_id = %s", (problem_id,))
+            cursor.execute(
+                "DELETE FROM submissions WHERE problem_id = %s AND user_id = %s",
+                (problem_id, session["user_id"])
+            )
+            save_tests(cursor, problem_id, tests)
+
+    return redirect("/problems")
+
+
+@app.post("/problem/<int:problem_id>/delete")
+def delete_problem(problem_id):
+    if "user_id" not in session:
+        return redirect("/login")
+
+    problem = get_my_problem(problem_id)
+    if problem["locked"] or problem["assigned"]:
+        abort(400, "This problem is being used, so it can't be deleted.")
+
+    with UseDatabase(db_config) as cursor:
+        cursor.execute("DELETE FROM test_cases WHERE problem_id = %s", (problem_id,))
+        cursor.execute(
+            "DELETE FROM submissions WHERE problem_id = %s AND user_id = %s",
+            (problem_id, session["user_id"])
+        )
+        cursor.execute("DELETE FROM problems WHERE id = %s", (problem_id,))
+
+    return redirect("/problems")
 
 
 # Submit Solution

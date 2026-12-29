@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+
+{% block title %}{{ "Edit problem" if problem else "New problem" }}{% endblock %}
+
+{% block main %}
+    <a class="back-link" href="{{ url_for('problems') }}">&larr; Back to problems</a>
+    <h1>{{ "Edit problem" if problem else "New problem" }}</h1>
+
+    <form class="problem-form" action="{{ url_for('edit_problem_post', problem_id=problem.id) if problem else url_for('create_problem') }}" method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div class="dashboard-grid">
+            <section class="panel">
+                <h2>Problem</h2>
+                <div class="title-row">
+                    <label>Title
+                        <input type="text" name="title" maxlength="100" value="{{ form.title }}" required>
+                    </label>
+                    <label>Difficulty
+                        <select name="difficulty">
+                            {% for difficulty in ["Easy", "Medium", "Hard"] %}
+                                <option {{ "selected" if difficulty == form.difficulty }}>{{ difficulty }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                </div>
+                <label>Description
+                    <textarea name="description" class="tall-box" required>{{ form.description }}</textarea>
+                </label>
+            </section>
+
+            <section class="panel">
+                <h2>Your solution</h2>
+                <div id="python-editor"></div>
+                <textarea name="solution" id="solution" class="code-box tall-box" aria-label="Your solution" {{ "disabled" if problem.locked }}>{{ form.solution }}</textarea>
+                <p>Students never see this. If you use helper functions, put the main one last.</p>
+            </section>
+        </div>
+
+        <section class="panel recent-panel">
+            <h2>Tests</h2>
+            {% if problem.locked %}
+                <p>Students have already submitted, so the solution and tests can't be changed.</p>
+            {% else %}
+                <p>Type only the inputs, one test per line. Your solution works out the answers.</p>
+            {% endif %}
+            <div class="dashboard-grid">
+                <label>Example tests
+                    <span class="muted">Students see the input and the answer.</span>
+                    <textarea name="examples" class="code-box" rows="5" placeholder="&quot;hello&quot;, 3" {{ "disabled" if problem.locked }}>{{ form.examples }}</textarea>
+                </label>
+                <label>Hidden tests
+                    <span class="muted">Students only see passed or failed.</span>
+                    <textarea name="hidden" class="code-box" rows="5" {{ "disabled" if problem.locked }}>{{ form.hidden }}</textarea>
+                </label>
+            </div>
+        </section>
+
+        {% if tests %}
+            <section class="panel recent-panel" id="answers">
+                <h2>Check the answers</h2>
+                <p>Students start with <code>{{ details.starter_code.splitlines()[0] }}</code></p>
+                <table class="activity">
+                    <tr>
+                        <th>Test</th>
+                        <th>Answer from your solution</th>
+                        <th>Type</th>
+                    </tr>
+                    {% for test in tests %}
+                        <tr>
+                            <td><code>{{ details.function_name }}({{ test.args | map("py") | join(", ") }})</code></td>
+                            <td><code class="{{ 'status-fail' if test.error }}">{{ test.error or (test.expected | py) }}</code></td>
+                            <td>{{ "Hidden" if test.is_hidden else "Example" }}</td>
+                        </tr>
+                    {% endfor %}
+                </table>
+            </section>
+        {% endif %}
+
+        <div class="create-bar">
+            {% if error %}
+                <span class="error">{{ error }}</span>
+            {% elif tests %}
+                <span>{{ tests | length }} test{{ "s" if tests | length != 1 }} ready. If the answers are right, save the problem.</span>
+            {% else %}
+                <span></span>
+            {% endif %}
+            <div class="form-buttons">
+                {% if not problem.locked %}
+                    <button type="submit" name="action" value="check" formaction="#answers" class="theme-button">Check tests</button>
+                {% endif %}
+                <button type="submit" name="action" value="save" class="submit-button">{{ "Save changes" if problem else "Save problem" }}</button>
+            </div>
+        </div>
+    </form>
+
+    {% if problem and not problem.locked and not problem.assigned %}
+        <form class="delete-form" action="{{ url_for('delete_problem', problem_id=problem.id) }}" method="POST" onsubmit="return confirm('Delete this problem?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="link-button">Delete problem</button>
+        </form>
+    {% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if not problem.locked %}
+<script type="module">
+    import { basicSetup } from "https://esm.sh/codemirror";
+    import { EditorView } from "https://esm.sh/@codemirror/view";
+    import { python } from "https://esm.sh/@codemirror/lang-python";
+
+    const textarea = document.getElementById("solution");
+
+    const editor = new EditorView({
+        doc: textarea.value,
+        parent: document.getElementById("python-editor"),
+        extensions: [
+            basicSetup,
+            python()
+        ]
+    });
+
+    textarea.hidden = true;
+
+    textarea.closest("form").addEventListener("submit", function () {
+        textarea.value = editor.state.doc.toString();
+    });
+</script>
+<script>
+    document.querySelector(".problem-form").addEventListener("submit", function (event) {
+        const button = event.submitter;
+        button.textContent = "Running...";
+        // Wait a moment, a disabled button isn't sent with the form
+        setTimeout(function () { button.disabled = true; }, 0);
+    });
+</script>
+{% endif %}
+{% endblock %}
