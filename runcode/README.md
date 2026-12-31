@@ -15,10 +15,10 @@ Browser ─▶ app.py (Railway) ─▶ run.py ──HTTP + X-Runner-Token──�
                                   └──────────────── stdout ({"status": "ok", ...}) ◀──────────────┘
 ```
  
-1. "run.py" joins the student's code, the test file and a small harness into one Python program.
+1. "run.py" joins the student's code, the test inputs and a small harness into one Python program.
 2. It sends that program to the runner along with my secret token.
 3. The runner starts a brand new, locked-down container, runs the program and sends back what it printed.
-4. "run.py" reads the "CODESITE_RESULT:<passed>:<failed>:<status>" line and returns the score to "app.py".
+4. "run.py" reads the "CODESITE_OUTPUTS:" line, compares each answer with the expected one and returns the result to "app.py".
 
 ## Files
  
@@ -92,7 +92,7 @@ RUNNER_URL=http://[fd12:....]:8000
 set "RUNNER_URL" to the printed value. Every new sandbox gets a new address, so this changes
 each time. Railway redeploys automatically.
  
-**4. Test on the live site:** a correct solution should give "Accepted! 3/3 tests passed.",
+**4. Test on the live site:** a correct solution should give "Accepted",
 and "while True: pass" should give "Time Limit Exceeded."
  
 ## Removing the sandbox
@@ -127,10 +127,10 @@ py app.py
 To test the runner without the website (window 2):
  
 ```powershell
-py -c "from run import run_tests; print(run_tests(1, 'def add(a, b):\n    return a + b'))"
+py -c "from run import run_tests; print(run_tests('def add(a, b):\n    return a + b', 'add', [{'args': [1, 2], 'expected': 3}]))"
 ```
  
-This should print "(3, 0, 'Completed')".
+This should print a line starting with "(1, 0, 'Completed'".
 
 ## Checking the website can reach the runner
 
