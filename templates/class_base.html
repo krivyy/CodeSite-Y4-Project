@@ -2,6 +2,10 @@
 
 {% block title %}{{ class_info.name }}{% endblock %}
 
+{% block main_class %}class-page{% endblock %}
+
+{% block main_style %}--line: {{ class_info.colour }}{% endblock %}
+
 {% block main %}
     <a class="back-link" href="{{ url_for('dashboard') }}">&larr; Back to dashboard</a>
  

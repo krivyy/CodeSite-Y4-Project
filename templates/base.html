@@ -17,11 +17,20 @@
         {% if session.user_id %}
         <div class="nav-links">
             <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">Dashboard</a>
-            <a href="{{ url_for('problems') }}" class="{{ 'active' if request.endpoint in ['problems', 'problem', 'submit', 'new_problem', 'create_problem', 'edit_problem', 'edit_problem_post'] }}">Problems</a>
+            <a href="{{ url_for('problems') }}" class="{{ 'active' if request.endpoint in ['problems', 'problem', 'submit', 'edit_problem', 'edit_problem_post'] }}">Problems</a>
+            {% if session.role == "teacher" %}
+                <a href="{{ url_for('new_problem') }}" class="{{ 'active' if request.endpoint in ['new_problem', 'create_problem'] }}">New problem</a>
+            {% else %}
+                <a href="{{ url_for('profile') }}" class="{{ 'active' if request.endpoint == 'profile' }}">Badges</a>
+            {% endif %}
         </div>
 
         <div class="nav-user">
-            <span>{{ session.name }}</span>
+            {% if session.role == "student" %}
+                <a class="profile-link" href="{{ url_for('profile') }}">{{ session.name }}</a>
+            {% else %}
+                <span>{{ session.name }}</span>
+            {% endif %}
             <button class="theme-button" id="theme-toggle" type="button">Dark mode</button>
 
             <form action="{{ url_for('logout') }}" method="POST" class="logout-form">
@@ -38,7 +47,7 @@
         {% endif %}
     </nav>
 
-    <main class="{% block main_class %}{% endblock %}">
+    <main class="{% block main_class %}{% endblock %}" style="{% block main_style %}{% endblock %}">
         {% block main %}{% endblock %}
     </main>
 

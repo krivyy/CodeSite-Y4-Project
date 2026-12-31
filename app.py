@@ -134,39 +134,35 @@ def dashboard():
 CLASS_COLOURS = ["#315fba", "#23775b", "#a03c4e", "#6b4fa0", "#7a5a1e", "#2b6f86"]
 
 
-def add_colours(my_classes):
-    # Oldest first, so colours stay the same
-    class_ids = sorted(class_row["id"] for class_row in my_classes)
-
-    for class_row in my_classes:
-        number = class_ids.index(class_row["id"])
-        class_row["colour"] = CLASS_COLOURS[number % len(CLASS_COLOURS)]
+def class_colour(class_id):
+    # Same colour for the teacher and the students
+    return CLASS_COLOURS[class_id % len(CLASS_COLOURS)]
 
 
 def get_week():
+    # Today and the next 6 days
     today = date.today()
-    monday = today - timedelta(days=today.weekday())
-    sunday = monday + timedelta(days=6)
-    days = [monday + timedelta(days=number) for number in range(7)]
+    days = [today + timedelta(days=number) for number in range(7)]
+    last = days[6]
 
-    if monday.month == sunday.month:
-        title = f"{monday.day} to {sunday.day} {sunday:%B}"
+    if today.month == last.month:
+        title = f"{today.day} to {last.day} {last:%B}"
     else:
-        title = f"{monday.day} {monday:%B} to {sunday.day} {sunday:%B}"
+        title = f"{today.day} {today:%B} to {last.day} {last:%B}"
 
     return {"today": today, "days": days, "title": title}
 
 
 def week_columns(week, first_day, last_day):
-    # Grid columns for a bar, None if not this week
-    monday = week["days"][0]
-    sunday = week["days"][6]
+    # Grid columns for a bar, None if not in the next 7 days
+    today = week["today"]
+    last = week["days"][6]
 
-    if last_day < monday or first_day > sunday:
+    if last_day < today or first_day > last:
         return None
 
-    start = (max(first_day, monday) - monday).days + 1
-    end = (min(last_day, sunday) - monday).days + 2
+    start = (max(first_day, today) - today).days + 1
+    end = (min(last_day, last) - today).days + 2
     return f"{start} / {end}"
 
 
@@ -219,22 +215,11 @@ def student_dashboard(error=None):
         )
         my_classes = rows_as_dicts(cursor)
 
-        # Built-in problems, plus any teacher ones this student tried
-        cursor.execute(
-            """
-            SELECT COUNT(*) FROM problems
-            WHERE teacher_id IS NULL
-               OR id IN (SELECT problem_id FROM submissions WHERE user_id = %s)
-            """,
-            (session["user_id"],)
-        )
-        total_problems = cursor.fetchall()[0][0]
-
     week = get_week()
     stats = get_stats([session["user_id"]])[session["user_id"]]
-    add_colours(my_classes)
 
     for class_row in my_classes:
+        class_row["colour"] = class_colour(class_row["id"])
         if class_row["show_leaderboard"] and stats["points"]:
             students = get_leaderboard(class_row["id"])
             class_row["students"] = len(students)
@@ -266,20 +251,14 @@ def student_dashboard(error=None):
             if assignment["left"]:
                 todo.append(assignment)
 
-    streak_columns = None
-    if stats["streak"]:
-        first_day = stats["last_solved"] - timedelta(days=stats["streak"] - 1)
-        streak_columns = week_columns(week, first_day, stats["last_solved"])
-
     return render_template(
         "student_dashboard.html",
         error=error,
         my_classes=my_classes,
         week=week,
         schedule=[assignment for assignment in assignments if assignment["columns"]],
-        streak_columns=streak_columns,
         todo=todo,
-        total_problems=total_problems,
+        total_problems=get_total_problems(),
         stats=stats
     )
 
@@ -304,9 +283,9 @@ def teacher_dashboard():
         total_students = cursor.fetchall()[0][0]
 
     week = get_week()
-    add_colours(my_classes)
 
     for class_row in my_classes:
+        class_row["colour"] = class_colour(class_row["id"])
         class_row["students"] = get_students(class_row["id"])
         class_row["open"] = 0
         class_row["finished"] = 0
@@ -426,6 +405,7 @@ def get_class(class_id):
     if not (is_teacher or is_student):
         return None, False
  
+    rows[0]["colour"] = class_colour(class_id)
     return rows[0], is_teacher
  
  
@@ -586,8 +566,7 @@ def get_packs():
 
     # The teacher's own problems go first
     my_problems = [p for p in problems if p["teacher_id"] == session["user_id"]]
-    if my_problems:
-        packs.insert(0, {"name": "My problems", "problems": my_problems})
+    packs.insert(0, {"name": "My problems", "problems": my_problems, "is_mine": True})
 
     return packs
 
@@ -666,7 +645,7 @@ def show_assignment_form(class_id, assignment_id=None, error=None):
     else:
         title = ""
         due_at = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%dT23:59")
-        picked = []
+        picked = request.args.getlist("problem_ids")
 
     return render_template(
         "assignment_create.html",
@@ -827,7 +806,10 @@ POINTS = {"Easy": 10, "Medium": 20, "Hard": 30}
 
 def get_stats(user_ids):
     # Points count each problem once. Streak = days in a row with an Accepted.
-    stats = {user_id: {"points": 0, "solved": 0, "streak": 0} for user_id in user_ids}
+    stats = {
+        user_id: {"points": 0, "solved": 0, "hard": 0, "streak": 0, "best_streak": 0}
+        for user_id in user_ids
+    }
     if not user_ids:
         return stats
 
@@ -846,6 +828,8 @@ def get_stats(user_ids):
         for user_id, difficulty in cursor.fetchall():
             stats[user_id]["points"] += POINTS.get(difficulty, 0)
             stats[user_id]["solved"] += 1
+            if difficulty == "Hard":
+                stats[user_id]["hard"] += 1
 
         cursor.execute(
             f"""
@@ -866,12 +850,98 @@ def get_stats(user_ids):
         previous = last.get(user_id)
         run = run + 1 if previous and (day - previous).days == 1 else 1
         last[user_id] = day
+        stats[user_id]["best_streak"] = max(stats[user_id]["best_streak"], run)
         # Still going if solved today or yesterday
         if (today - day).days <= 1:
             stats[user_id]["streak"] = run
-            stats[user_id]["last_solved"] = day
 
     return stats
+
+
+def get_total_problems():
+    # Built-in problems, plus any teacher ones this student tried
+    with UseDatabase(db_config) as cursor:
+        cursor.execute(
+            """
+            SELECT COUNT(*) FROM problems
+            WHERE teacher_id IS NULL
+               OR id IN (SELECT problem_id FROM submissions WHERE user_id = %s)
+            """,
+            (session["user_id"],)
+        )
+        return cursor.fetchall()[0][0]
+
+
+# Badges: name, how to earn it, what it counts, how many you need
+BADGES = [
+    ("First solve", "Solve your first problem", "solved", 1),
+    ("Getting going", "Solve 5 problems", "solved", 5),
+    ("On a roll", "Reach a 3 day streak", "best_streak", 3),
+    ("Homework done", "Finish an assignment on time", "homework", 1),
+    ("First try", "Pass every test on your first go", "first_tries", 1),
+    ("Problem solver", "Solve 10 problems", "solved", 10),
+    ("Full week", "Reach a 7 day streak", "best_streak", 7),
+    ("Tough one", "Solve a Hard problem", "hard", 1)
+]
+
+
+def get_badges(stats):
+    # Worked out from submissions, so nothing extra is saved
+    counts = dict(stats)
+
+    with UseDatabase(db_config) as cursor:
+        # Problems where the first submission was Accepted
+        cursor.execute(
+            """
+            SELECT COUNT(*) FROM submissions
+            WHERE status = 'Accepted'
+              AND id IN (SELECT MIN(id) FROM submissions WHERE user_id = %s GROUP BY problem_id)
+            """,
+            (session["user_id"],)
+        )
+        counts["first_tries"] = cursor.fetchall()[0][0]
+
+        cursor.execute("SELECT class_id FROM class_members WHERE student_id = %s", (session["user_id"],))
+        class_ids = [row[0] for row in cursor.fetchall()]
+
+    counts["homework"] = 0
+    for class_id in class_ids:
+        assignments, best = get_assignments(class_id)
+        for assignment in assignments:
+            add_student_mark(assignment, best, session["user_id"])
+            if assignment["status"] == "Complete":
+                counts["homework"] += 1
+
+    badges = []
+    for name, text, counted, goal in BADGES:
+        progress = min(counts[counted], goal)
+        badges.append({
+            "name": name,
+            "text": text,
+            "type": counted,
+            "goal": goal,
+            "progress": progress,
+            "earned": progress == goal
+        })
+
+    # Earned badges first
+    badges.sort(key=lambda badge: not badge["earned"])
+    return badges
+
+
+@app.get("/profile")
+def profile():
+    if session.get("role") != "student":
+        return redirect("/dashboard")
+
+    stats = get_stats([session["user_id"]])[session["user_id"]]
+
+    return render_template(
+        "profile.html",
+        stats=stats,
+        total_problems=get_total_problems(),
+        badges=get_badges(stats)
+    )
 
 
 # Leaderboard tab
@@ -1349,7 +1419,13 @@ def create_problem():
                 session["user_id"]
             )
         )
-        save_tests(cursor, cursor.lastrowid, tests)
+        problem_id = cursor.lastrowid
+        save_tests(cursor, problem_id, tests)
+
+    # Came from a new assignment: go back with this problem ticked
+    class_id = request.args.get("class_id", type=int)
+    if class_id:
+        return redirect(f"/class/{class_id}/assignments/new?problem_ids={problem_id}")
 
     return redirect("/problems")
 

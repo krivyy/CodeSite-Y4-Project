@@ -5,17 +5,7 @@
 {% block main %}
     <div class="dashboard-top">
         <h1>Dashboard</h1>
-        <div class="dashboard-stats">
-            <span>
-                <svg class="flame {{ 'flame-out' if not stats.streak }}" width="17" height="21" viewBox="24 17 32 45" aria-hidden="true">
-                    <path d="M41 18C44 28 55 33 55 46A15 15 0 0 1 25 46C25 39 29 35 31 30C33 34 35 36 37 36C39 31 38 24 41 18Z" fill="#e8702a"/>
-                    <path d="M41 38C42 43 47 45 47 51A7 7 0 0 1 33 51C33 47 36 46 37 43C38 45 39 45 40 45C41 43 40 41 41 38Z" fill="#ffc24a"/>
-                </svg>
-                <strong>{{ stats.streak }}</strong> day streak
-            </span>
-            <span><strong>{{ stats.points }}</strong> points</span>
-            <span><strong>{{ stats.solved }}/{{ total_problems }}</strong> solved</span>
-        </div>
+        {% include "stats.html" %}
     </div>
 
     {% include "schedule.html" %}

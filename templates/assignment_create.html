@@ -26,19 +26,24 @@
             <p>Tick the problems to include. Only submissions made before the due date count.</p>
         </section>
 
-        {% for pack in packs %}
+        {% for pack in packs if pack.problems or not assignment %}
             <section class="pack">
                 <div class="pack-header">
                     <div>
                         <h2>{{ pack.name }}</h2>
-                        <p>{{ pack.problems | length }} problems</p>
+                        <p>{{ pack.problems | length }} problem{{ "s" if pack.problems | length != 1 }}</p>
                     </div>
-                    <label class="pick-pack">
-                        <input type="checkbox" class="select-pack"> Select whole pack
-                    </label>
+                    {% if pack.problems %}
+                        <label class="pick-pack">
+                            <input type="checkbox" class="select-pack"> Select whole pack
+                        </label>
+                    {% endif %}
                 </div>
 
                 <div class="dashboard-grid">
+                    {% if pack.is_mine and not assignment %}
+                        <a class="panel add-card" href="{{ url_for('new_problem', class_id=class_info.id) }}"><span>+</span> New problem</a>
+                    {% endif %}
                     {% for problem in pack.problems %}
                         <label class="panel problem-card pick-card">
                             <input type="checkbox" name="problem_ids" value="{{ problem.id }}" {{ "checked" if problem.id|string in picked }}>
@@ -67,9 +72,9 @@
             document.getElementById("picked-count").textContent =
                 count + (count === 1 ? " problem" : " problems") + " selected";
 
-            document.querySelectorAll(".pack").forEach(function (pack) {
-                const boxes = pack.querySelectorAll("input[name=problem_ids]");
-                pack.querySelector(".select-pack").checked =
+            document.querySelectorAll(".select-pack").forEach(function (packBox) {
+                const boxes = packBox.closest(".pack").querySelectorAll("input[name=problem_ids]");
+                packBox.checked =
                     Array.from(boxes).every(function (box) { return box.checked; });
             });
         }
@@ -86,6 +91,31 @@
         problemBoxes.forEach(function (box) {
             box.addEventListener("change", update);
         });
+
+        {% if not assignment %}
+        // Keep the form while the teacher makes a new problem
+        const title = document.querySelector("input[name=title]");
+        const dueAt = document.querySelector("input[name=due_at]");
+
+        document.querySelector(".add-card").addEventListener("click", function () {
+            const picked = [];
+            document.querySelectorAll("input[name=problem_ids]:checked").forEach(function (box) {
+                picked.push(box.value);
+            });
+            sessionStorage.setItem("new-assignment", JSON.stringify({ title: title.value, dueAt: dueAt.value, picked: picked }));
+        });
+
+        const saved = JSON.parse(sessionStorage.getItem("new-assignment"));
+        sessionStorage.removeItem("new-assignment");
+
+        if (saved && location.search) {
+            title.value = saved.title;
+            dueAt.value = saved.dueAt;
+            problemBoxes.forEach(function (box) {
+                box.checked = box.checked || saved.picked.includes(box.value);
+            });
+        }
+        {% endif %}
 
         update();
     </script>

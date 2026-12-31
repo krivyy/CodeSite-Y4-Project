@@ -42,6 +42,7 @@
                 <button type="submit" class="submit-button">Submit</button>
             </div>
             <div id="python-editor"></div>
+            <p class="error paste-note" id="paste-note" hidden>Pasting is turned off, please type your code.</p>
             <textarea name="source_code" id="source-code" hidden required>{{ starter_code }}</textarea>
         </form>
 
@@ -115,7 +116,7 @@
                         <div class="case-box">{{ test.expected | py }}</div>
                     </div>
                 {% endfor %}
-                <p class="result-hint">Submit your code to run it against all {{ examples|length }} examples and the hidden tests.</p>
+                <p class="result-hint">Submit your code to run it against every test.</p>
             {% endif %}
         </div>
     </section>
@@ -137,6 +138,8 @@
     import { basicSetup } from "https://esm.sh/codemirror";
     import { EditorView } from "https://esm.sh/@codemirror/view";
     import { python } from "https://esm.sh/@codemirror/lang-python";
+    import { syntaxHighlighting } from "https://esm.sh/@codemirror/language";
+    import { classHighlighter } from "https://esm.sh/@lezer/highlight";
 
     const textarea = document.getElementById("source-code");
     const editorElement = document.getElementById("python-editor");
@@ -146,7 +149,9 @@
         parent: editorElement,
         extensions: [
             basicSetup,
-            python()
+            python(),
+            // Colours are in dashboard.css, so they work in dark mode
+            syntaxHighlighting(classHighlighter)
         ]
     });
 
@@ -160,4 +165,37 @@
         button.textContent = "Running...";
     });
 </script>
+
+{% if session.role == "student" %}
+<script>
+    // Students can only paste code they copied from this editor
+    const editorBox = document.getElementById("python-editor");
+    let copied = "";
+
+    function getText(event) {
+        const data = event.clipboardData || event.dataTransfer;
+        return data.getData("text/plain").replaceAll("\r", "");
+    }
+
+    function saveCopied(event) {
+        copied = getText(event);
+    }
+
+    function blockPaste(event) {
+        if (getText(event) !== copied) {
+            event.preventDefault();
+            event.stopPropagation();
+            document.getElementById("paste-note").hidden = false;
+        }
+    }
+
+    ["copy", "cut", "dragstart"].forEach(function (name) {
+        editorBox.addEventListener(name, saveCopied);
+    });
+
+    ["paste", "drop"].forEach(function (name) {
+        editorBox.addEventListener(name, blockPaste, true);
+    });
+</script>
+{% endif %}
 {% endblock %}
