@@ -13,7 +13,7 @@ This is my final year project for the BSc in Software Development at SETU Carlow
 **For students**
 - Solve problems in a code editor in the browser, with instant results for every test
 - Join a class with a code and see what's due in the next 7 days
-- Earn points, keep a daily streak and climb the class leaderboard
+- Earn points and badges, keep a daily streak and climb the class leaderboard
 
 **For teachers**
 - Create a class and share its join code
@@ -195,9 +195,9 @@ Then open http://127.0.0.1:5000.
 
 **5. Try it out**
 
-A new database has no problems in it, so sign up as a teacher, go to **Problems** and click
-**New problem**. Next, create a class and an assignment, then sign up as a student in a private
-window and join with the class code.
+A new database has no problems in it, so sign up as a teacher and click **New problem** in the top
+bar. Next, create a class and an assignment, then sign up as a student in a private window and join
+with the class code.
 
 "dev-token" and "any-long-random-text" are only for your own computer. Use long random values
 anywhere else, and never commit them.
